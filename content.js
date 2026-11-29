@@ -581,6 +581,7 @@
     z.style.bottom = Math.max(8, window.innerHeight - r.top + CHIP_GAP) + 'px';
   }
 
+  const codeRenderingOn = () => settings.codeTools !== false || !!settings.lineNumbers;
   let lastRecoveryScan = 0;
   function refreshAll(force) {
     applyFold(); // cheap and idempotent: puts the attribute back if the site ever removes it
@@ -597,7 +598,7 @@
     const recover = force || Date.now() - lastRecoveryScan >= 2000;
     if (recover) {
       lastRecoveryScan = Date.now();
-      if (!force) syncAll();
+      if (!force && codeRenderingOn()) syncAll();
     }
     if (visOn() || vis.list.length) syncVisuals(recover ? null : vis.list.map(st => st.pre));
     updateMemoryStatus();
@@ -813,11 +814,17 @@
 
   function startObserver() {
     new MutationObserver((records) => {
-      const dirty = SITE.affectedCodeBlocks(records);
-      if (dirty.length) scheduleCodeScan(dirty);
+      const code = codeRenderingOn();
+      const visuals = visOn() || vis.list.length > 0;
+      if (code || visuals) {
+        const dirty = SITE.affectedCodeBlocks(records);
+        if (dirty.length) {
+          if (code) scheduleCodeScan(dirty);
+          if (visuals) scheduleVisScan(dirty);
+        }
+      }
       if (settings.collapseThinking) scheduleThinkScan();
       if (settings.enabled || tt.timer) scheduleThinkTimerScan();
-      if ((visOn() || vis.list.length) && dirty.length) scheduleVisScan(dirty);
       if (settings.showInjected !== false) return;
       const nodes = [];
       records.forEach((r) => {
