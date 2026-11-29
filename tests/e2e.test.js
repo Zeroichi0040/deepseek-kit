@@ -392,17 +392,24 @@ async function visuals() {
 // ---------- Hidden mode must not touch the site's hidden measuring copy of a box (its height comes from that text)
 async function mirror() {
   const ctxText = '[DeepSeek Kit]\nInstructions (Default):\nline\n[End of Instructions]\n\nhello';
-  const html = `<body style="background:#151517;color:#eee;margin:0"><div id="bubble">${ctxText.replace(/\n/g, '<br>')}</div><div id="wrap"><textarea id="ta"></textarea><div class="ds-textarea__mirror" id="mir"></div></div><div id="wrap2"><textarea id="ta2"></textarea><div class="b13855df" id="mir2"></div></div></body>`;
+  const html = `<body style="background:#151517;color:#eee;margin:0"><div id="bubble" data-message-author-role="user">${ctxText.replace(/\n/g, '<br>')}</div><div id="assistant" data-message-author-role="assistant"></div><div id="unrelated"></div><div id="wrap"><textarea id="ta"></textarea><div class="ds-textarea__mirror" id="mir"></div></div><div id="wrap2"><textarea id="ta2"></textarea><div class="b13855df" id="mir2"></div></div></body>`;
   const ctx = await launch(1000, 800);
   const p = await open(ctx, html);
   await p.click('#dck-fab');
   await p.locator('#dck-drawer button:has-text("Hidden")').first().click();
   await p.waitForTimeout(500);
-  await p.evaluate((t) => { document.getElementById('mir').textContent = t; document.getElementById('mir2').textContent = t; document.getElementById('bubble').textContent = t; }, ctxText);
+  await p.evaluate((t) => { document.getElementById('mir').textContent = t; document.getElementById('mir2').textContent = t; document.getElementById('bubble').textContent = t; document.getElementById('assistant').textContent = t; document.getElementById('unrelated').textContent = t; }, ctxText);
   await p.waitForTimeout(600);
   assert.strictEqual(await p.evaluate(() => document.getElementById('mir').textContent.indexOf('[DeepSeek Kit]') === 0), true, 'the measuring copy keeps its full text');
   assert.strictEqual(await p.evaluate(() => document.getElementById('mir2').textContent.indexOf('[DeepSeek Kit]') === 0), true, 'the message box copy (any class name) keeps its full text');
   assert.strictEqual(await p.evaluate(() => document.getElementById('bubble').textContent.indexOf('[DeepSeek Kit]') === -1), true, 'the chat bubble is still shortened');
+  assert.strictEqual(await p.locator('#assistant').textContent(), ctxText, 'assistant text is not stripped');
+  assert.strictEqual(await p.locator('#unrelated').textContent(), ctxText, 'non-message text is not stripped');
+  await p.click('#dck-fab');
+  await p.locator('label.dck-onlabel').click();
+  await p.evaluate(t => { document.getElementById('bubble').textContent = t; }, ctxText);
+  await p.waitForTimeout(400);
+  assert.strictEqual(await p.locator('#bubble').textContent(), ctxText, 'disabled Kit leaves user message intact');
   ok('Hidden mode: bubbles are shortened, the site measuring copy of a box is left alone');
   await ctx.close();
 }
@@ -564,10 +571,24 @@ async function askForms() {
   assert.strictEqual(await p.evaluate(() => window.__enter), enters, 'and the site never sees it as a send');
   ok('typing inside the form never inserts context or sends');
 
-  // sent: once the message box is emptied (Enter pressed) the card turns read-only, and survives the site redrawing it
+  // A deleted draft is not sent. Re-add, then edit the form without re-adding.
   await p.fill('#main', '');
+  await p.waitForTimeout(800);
+  assert.ok(await first.locator('textarea').isEnabled(), 'deleting an unsent draft does not lock the card');
+  await first.locator('.dck-ask-submit').click();
+  const submitted = await p.inputValue('#main');
+  await first.locator('.dck-ask-text').fill('edited but not submitted');
+  await p.evaluate(html => { document.getElementById('gap').insertAdjacentHTML('afterend', html); }, fence('ask', SPEC));
+  const twin = p.locator('.dck-vis[data-kind=ask]').nth(1);
+  await twin.locator('input[type=radio]').first().waitFor();
+  await p.locator('#main').press('Enter');
   await p.waitForFunction(() => /Answers sent/.test(document.querySelector('.dck-ask-note').textContent), null, { timeout: 4000 });
   assert.ok(await first.locator('textarea').isDisabled(), 'sent: the active text field is locked');
+  assert.ok(submitted.includes(await first.locator('textarea').inputValue()), 'locked answers match the submitted snapshot');
+  assert.notStrictEqual(await first.locator('textarea').inputValue(), 'edited but not submitted');
+  assert.ok(await twin.locator('input[type=radio]').first().isEnabled(), 'identical second form remains independent');
+  await p.evaluate(() => { document.getElementById('gap').nextElementSibling.remove(); });
+  await p.waitForFunction(() => document.querySelectorAll('.dck-vis[data-kind=ask]').length === 2);
   await step('Back'); await step('Back');
   assert.ok(await first.locator('input[type=radio]').first().isDisabled(), 'sent: the options are locked');
   assert.ok(await first.locator('.dck-ask-again').isVisible());

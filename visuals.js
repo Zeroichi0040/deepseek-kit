@@ -14,19 +14,26 @@
 
   function num(v) {
     if (v === null || v === undefined || v === '') return null;
-    const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/,/g, ''));
+    if (typeof v !== 'number' && typeof v !== 'string') return null;
+    const n = typeof v === 'number' ? v : parseFloat(v.replace(/,/g, ''));
     return isFinite(n) ? n : null;
   }
 
   // Reads the JSON the model wrote. Tolerates a stray code fence, comments-free trailing commas and extra text around
   // the object. Returns { ok: true, spec } or { ok: false, error }.
   function parseChartSpec(text) {
+    try { return parseChartData(text); }
+    catch (_) { return { ok: false, error: 'The chart contains invalid data' }; }
+  }
+
+  function parseChartData(text) {
     let raw = String(text == null ? '' : text).trim();
     if (raw.length > MAX_CHART_CHARS) return { ok: false, error: 'The chart is too large (over ' + (MAX_CHART_CHARS / 1024) + ' KB)' };
     const { looseJson } = typeof module !== 'undefined' && module.exports ? require('./lib.js') : globalThis.DCK_LIB;
     const obj = looseJson(raw, true);
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, error: 'The chart is not valid JSON' };
-    const type = String(obj.type || 'bar').toLowerCase();
+    if (obj.type != null && typeof obj.type !== 'string') return { ok: false, error: 'Invalid chart type' };
+    const type = (obj.type || 'bar').toLowerCase();
     if (CHART_TYPES.indexOf(type) < 0) return { ok: false, error: 'Unknown chart type "' + type + '" (use ' + CHART_TYPES.join(', ') + ')' };
     if (!Array.isArray(obj.series) || !obj.series.length) return { ok: false, error: 'The chart has no "series"' };
     if (obj.series.length > MAX_SERIES) return { ok: false, error: 'Too many series (max ' + MAX_SERIES + ')' };

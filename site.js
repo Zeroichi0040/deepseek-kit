@@ -275,7 +275,33 @@
     };
   }
 
-  const api = {
+  // Use host identity when available, with a positional fallback for unkeyed markup.
+  function questionBlockKey(pre, path) {
+    const message = pre.closest('.ds-message, [data-message-id]');
+    const item = pre.closest('[data-virtual-list-item-key]');
+    const root = message || item || pre.ownerDocument;
+    const itemKey = item && item.getAttribute('data-virtual-list-item-key');
+    const messageId = message && message.getAttribute('data-message-id');
+    const messageIndex = message ? Array.from((item || pre.ownerDocument).querySelectorAll('.ds-message, [data-message-id]')).indexOf(message) : -1;
+    return JSON.stringify([path, itemKey, messageId, messageId ? -1 : messageIndex, codeBlocks(root).indexOf(pre)]);
+  }
+
+  function userMessageText(node) {
+    const el = node && node.parentElement;
+    if (!el || el.closest(OURS + ', textarea, .md-code-block, .ds-markdown, .ds-think-content, [class*="textarea__mirror"]')) return false;
+    if (el.parentElement && el.parentElement.querySelector(':scope > textarea')) return false;
+    const role = el.closest('[data-message-author-role], [data-message-role], [data-role]');
+    if (role) {
+      const author = role.getAttribute('data-message-author-role') || role.getAttribute('data-message-role') || role.getAttribute('data-role');
+      if (author === 'assistant' || author === 'system') return false;
+      if (author === 'user') return true;
+    }
+    if (el.closest('.ds-message--user, .ds-user-message, .fbb737a4')) return true;
+    const message = el.closest('.ds-message');
+    return !!message && !message.querySelector('.ds-markdown, .ds-think-content, textarea');
+  }
+
+  const api = { questionBlockKey, userMessageText,
     BLOCK_SEL, oncePerFrame, textNodes, findByText, firstText, composer, chatMessages, sendButton, composerBox, toolbarPills,
     buttonAppearance, copyButton, codeBlocks, affectedCodeBlocks, blockBox, blockLang, blockBusy, reasoningBlocks, blockOfHeader, blockKey, blockIsOpen, blockLabel, blockLive, blockThoughtLength, probe,
   };

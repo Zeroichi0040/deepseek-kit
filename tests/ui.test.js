@@ -678,6 +678,7 @@ async function boot(stored, memories) {
     a.type(a.ta, '');
     await sleep(700);
     const bubble = a.doc.createElement('div');
+    bubble.setAttribute('data-message-author-role', 'user');
     bubble.textContent = seen[0];
     a.doc.getElementById('chat').appendChild(bubble);
     await sleep(100);

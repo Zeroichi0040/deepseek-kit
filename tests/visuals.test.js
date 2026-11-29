@@ -32,6 +32,9 @@ const spec = (o) => { const r = V.parseChartSpec(typeof o === 'string' ? o : JSO
   assert.ok(!spec({ type: 'scatter', series: [{ points: [] }] }).ok);
   assert.ok(!spec({ type: 'bar', series: Array.from({ length: 13 }, () => ({ values: [1] })) }).ok);
   assert.ok(!spec({ type: 'bar', series: [{ values: new Array(501).fill(1) }] }).ok);
+  assert.ok(!spec({type:{toString:null},series:[{values:[1]}]}).ok);
+  assert.ok(!spec({title:{toString:null},series:[{values:[1]}]}).ok);
+  assert.ok(!spec({series:[{values:[{toString:null}]}]}).ok);
   ok('bad specs give a readable error');
 }
 // size cap before parsing

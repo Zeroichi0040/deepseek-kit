@@ -42,6 +42,7 @@ const Q = (extra) => ({ question: 'What kind of application?', options: ['Web ap
 {
   assert.ok(!parse('not json').ok);
   assert.ok(!parse('42').ok);
+  assert.ok(!parse({question:'Q', type:{toString:null}}).ok, 'object-valued type is rejected without throwing');
   assert.ok(!parse({ questions: [] }).ok);
   assert.ok(/no text/.test(parse({ questions: [{ options: ['a'] }] }).error));
   assert.ok(!parse('x'.repeat(A.MAX_CHARS + 1)).ok, 'size limit');
