@@ -503,7 +503,7 @@ async function askForms() {
     { question: 'Which features?', type: 'multi', options: [{ label: 'Login', description: 'email and password' }, 'Dashboard'] },
     { question: 'Anything else?', type: 'text' },
   ] });
-  const page = (mode) => `<body style="background:#151517;color:#eee;margin:0"><div style="width:700px;padding:20px">${fence('ask', SPEC)}<p id="gap">between</p>${fence('ask', '{ this is not json')}</div><div id="box" style="border-radius:20px;background:#2b2b2e;padding:16px;width:700px;margin:20px"><textarea id="main" style="width:100%"></textarea><div role="button" aria-label="Send" id="sendbtn" style="width:30px;height:30px"><svg width="12" height="12"><rect width="12" height="12"/></svg></div></div><script>window.__sent=[];window.__enter=0;window.__clicks=0;var m=document.getElementById("main");m.addEventListener("keydown",function(e){if(e.key==="Enter"&&!e.shiftKey){window.__enter++;if("${mode}"==="enter"){window.__sent.push(m.value);m.value="";}else if("${mode}"==="slow-enter"){e.preventDefault();window.__sent.push(m.value);setTimeout(function(){m.value="";},1800);}}});document.getElementById("sendbtn").addEventListener("click",function(){window.__clicks++;window.__sent.push(m.value);m.value="";});</script></body>`;
+  const page = (mode) => `<body style="background:#151517;color:#eee;margin:0"><div style="width:700px;padding:20px">${fence('ask', SPEC)}<p id="gap">between</p>${fence('ask', '{ this is not json')}</div><div id="box" style="border-radius:20px;background:#2b2b2e;padding:16px;width:700px;margin:20px"><textarea id="main" style="width:100%"></textarea><div role="button" aria-label="Send" id="sendbtn" style="width:30px;height:30px"><svg width="12" height="12"><rect width="12" height="12"/></svg></div></div><script>window.__sent=[];window.__enter=0;window.__clicks=0;var m=document.getElementById("main");m.addEventListener("keydown",function(e){if(e.key==="Enter"&&!e.shiftKey){window.__enter++;if("${mode}"==="enter"){window.__sent.push(m.value);m.value="";}else if("${mode}"==="slow-enter"){e.preventDefault();window.__sent.push(m.value);setTimeout(function(){m.value="";},1800);}}});document.getElementById("sendbtn").addEventListener("click",function(){window.__clicks++;if("${mode}"==="dead")return;window.__sent.push(m.value);m.value="";});</script></body>`;
   const ctx = await launch(1000, 1100);
   const p = await open(ctx, page('enter'));
   const hosts = new Set();
@@ -657,6 +657,48 @@ async function askForms() {
   assert.strictEqual(await p.evaluate(() => window.__clicks), 0, 'no fallback click after Enter was accepted, even with a 1.8 s composer delay');
   await p.waitForFunction(() => document.querySelector('.dck-ask-note').textContent === 'Answers sent');
   ok('Send straight away: a handled Enter is never followed by a delayed fallback click');
+
+  // Hidden mode with context due and a composer that clears 1.8 s after the Enter: the form must not mistake the
+  // context sitting in the box for "review it" - it is the Kit's own send in progress.
+  await p.click('#dck-fab');
+  await p.locator('#dck-drawer button:has-text("Hidden")').first().click();
+  await close(p);
+  await p.goto('https://chat.deepseek.com/'); // new chat: the first-message context is due
+  await p.waitForSelector('.dck-ask .dck-ask-opt');
+  const f5 = p.locator('.dck-vis[data-kind=ask]').first();
+  await f5.locator('.dck-ask-opt', { hasText: 'Web application' }).click();
+  await f5.locator('[aria-label=\"Next question\"]').click();
+  await f5.locator('[aria-label=\"Next question\"]').click();
+  await f5.locator('.dck-ask-submit').click();
+  await p.waitForFunction(() => window.__sent.length === 1, null, { timeout: 6000 });
+  await p.waitForFunction(() => document.querySelector('.dck-ask-note').textContent === 'Answers sent', null, { timeout: 8000 });
+  const hsent = await p.evaluate(() => ({ sent: window.__sent.slice(), clicks: window.__clicks, box: document.getElementById('main').value }));
+  assert.strictEqual(hsent.sent.length, 1, 'sent exactly once');
+  assert.ok(hsent.sent[0].indexOf('[DeepSeek Kit]') >= 0 && hsent.sent[0].indexOf('Web application') > 0, 'with the context attached: ' + hsent.sent[0].slice(0, 200));
+  assert.strictEqual(hsent.clicks, 0, 'no fallback click');
+  assert.strictEqual(hsent.box, '');
+  ok('Send straight away: Hidden mode, context due and a slow composer clear still ends as sent');
+
+  // A send that does not happen (the site ignores both Enter and the button): deleting the message by hand is not "sent"
+  await ctx.unroute('https://chat.deepseek.com/**');
+  await ctx.route('https://chat.deepseek.com/**', (r) => r.fulfill({ contentType: 'text/html', body: page('dead') }));
+  await p.goto('https://chat.deepseek.com/a/chat/s/1');
+  await p.waitForSelector('.dck-ask .dck-ask-opt');
+  const f6 = p.locator('.dck-vis[data-kind=ask]').first();
+  await f6.locator('.dck-ask-opt', { hasText: 'Web application' }).click();
+  await f6.locator('[aria-label=\"Next question\"]').click();
+  await f6.locator('[aria-label=\"Next question\"]').click();
+  await f6.locator('.dck-ask-submit').click();
+  await p.waitForTimeout(400);
+  await p.focus('#main');
+  await p.keyboard.press('Control+A');
+  await p.keyboard.press('Backspace'); // you delete the unsent message yourself
+  await p.waitForTimeout(2800);
+  const dead = await p.evaluate(() => ({ note: document.querySelector('.dck-ask-note').textContent, clicks: window.__clicks, sent: window.__sent.length }));
+  assert.ok(!/Answers sent/.test(dead.note), 'not marked as sent: ' + dead.note);
+  assert.strictEqual(dead.clicks, 0, 'and no send button click after you deleted it');
+  assert.ok(await f6.locator('input[type=radio]').first().isEnabled(), 'the form is unlocked again');
+  ok('Send straight away: deleting an unsent message by hand does not mark the form as sent');
 
   // there is no Questions section any more: forms are always drawn, and Send answers straight away lives under Messages
   await settingsTab(p, 'Messages');
@@ -892,6 +934,100 @@ async function thinkTimer() {
   assert.strictEqual(bad.length, 0, bad.length + ' timer check(s) failed');
 }
 
+
+// ---------- drawer organization ----------
+async function drawerOrganization() {
+  const ctx = await launch(1000, 900);
+  const p = await open(ctx, '<body><textarea></textarea></body>');
+  await p.click('#dck-fab');
+  const button = name => p.getByRole('button', { name, exact: true });
+  const dialog = name => p.getByRole('dialog', { name, exact: true });
+  await button('New category').click();
+  await p.fill('[aria-label="Category name"]', 'Writing');
+  await dialog('New category').getByRole('button', { name: 'Save' }).click();
+  await button('New prompt').click();
+  await p.fill('[aria-label="Prompt name"]', 'Abandoned');
+  await dialog('New prompt').getByRole('button', { name: 'Cancel' }).click();
+  assert.strictEqual(await p.locator('[aria-label="Edit Abandoned prompt"]').count(), 0);
+  for (const name of ['Alpha', 'Beta']) {
+    await button('New prompt').click();
+    await p.fill('[aria-label="Prompt name"]', name);
+    await p.fill('[aria-label="Prompt text"]', name + ' content');
+    await p.selectOption('[aria-label="Category"]', 'Writing');
+    await dialog('New prompt').getByRole('button', { name: 'Save' }).click();
+  }
+  const names = () => p.locator('[data-category="Writing"] .dck-name').allTextContents();
+  const handle = name => p.locator('[aria-label="Reorder ' + name + ' prompt"]');
+  const row = name => p.locator('[data-category="Writing"] .dck-rowcard').filter({ has: handle(name) });
+  const drag = async (from, to, after) => {
+    const target = row(to);
+    const box = await target.boundingBox();
+    await handle(from).dragTo(target, { targetPosition: { x: Math.floor(box.width / 2), y: after ? Math.floor(box.height * .75) : Math.floor(box.height * .25) } });
+    assert.strictEqual(await p.locator('.dck-drop-before, .dck-drop-after, .dck-drop-append').count(), 0, 'no stale insertion line');
+  };
+  assert.deepStrictEqual(await names(), ['Alpha', 'Beta']);
+  await drag('Alpha', 'Beta', true);
+  assert.deepStrictEqual(await names(), ['Beta', 'Alpha'], 'first to second, lower half');
+  await drag('Alpha', 'Beta', false);
+  assert.deepStrictEqual(await names(), ['Alpha', 'Beta'], 'second to first, upper half');
+  await handle('Alpha').press('Alt+ArrowDown');
+  assert.deepStrictEqual(await names(), ['Beta', 'Alpha'], 'keyboard down');
+  await handle('Alpha').press('Alt+ArrowUp');
+  assert.deepStrictEqual(await names(), ['Alpha', 'Beta'], 'keyboard up');
+  await drag('Alpha', 'Beta', true);
+  assert.deepStrictEqual(await names(), ['Beta', 'Alpha']);
+  await button('Writing category').click();
+  assert.strictEqual(await p.locator('[aria-label="Edit Beta prompt"]').count(), 0);
+  await button('Writing category').click();
+  assert.deepStrictEqual(await names(), ['Beta', 'Alpha']);
+  await button('Preview').click();
+  const prefix = await p.locator('.dck-preview .dck-pre').textContent();
+  assert.ok(prefix.indexOf('Alpha content') >= 0 && prefix.indexOf('Alpha content') < prefix.indexOf('Beta content'), 'visual order must not alter injection order');
+  await button('Close preview').click();
+  await button('General category').click();
+  await handle('Beta').dragTo(p.locator('[data-category="General"] .dck-category-head'));
+  assert.strictEqual(await p.locator('[data-category="General"] [aria-label="Edit Beta prompt"]').count(), 1, 'drop into collapsed category expands it');
+  await p.getByRole('tab', { name: /Memory/ }).click();
+  await button('About Token budget').click();
+  assert.ok(await p.getByText('Maximum estimated memory tokens added to one message. 0 means no limit.').isVisible());
+  await button('New note').click();
+  const noteEditor = dialog('New note');
+  const keyInput = noteEditor.getByRole('textbox', { name: 'Key', exact: true });
+  const valueInput = noteEditor.getByRole('textbox', { name: 'Value', exact: true });
+  await noteEditor.getByRole('button', { name: 'Save', exact: true }).click();
+  assert.ok(await noteEditor.isVisible(), 'empty note must not be saved');
+  await keyInput.fill('test');
+  await valueInput.fill('note');
+  assert.strictEqual(await keyInput.inputValue(), 'test', 'key survives focusing the value');
+  assert.strictEqual(await valueInput.inputValue(), 'note', 'value survives autofocus');
+  await noteEditor.getByRole('button', { name: 'Save', exact: true }).click();
+  await noteEditor.waitFor({ state: 'detached', timeout: 3000 });
+  assert.ok(await button('Edit test').isVisible(), 'saved note appears after the editor closes');
+  assert.strictEqual(await p.locator('#dck-drawer > [inert]').count(), 0, 'drawer is interactive again');
+  await p.getByRole('tab', { name: /Snippets/ }).click();
+  await button('New category').click();
+  await p.fill('[aria-label="Category name"]', 'Tools');
+  await dialog('New category').getByRole('button', { name: 'Save' }).click();
+  await button('New snippet').click();
+  await p.fill('[aria-label="Snippet name"]', 'example');
+  await p.fill('[aria-label="Snippet text"]', 'content');
+  await p.selectOption('[aria-label="Category"]', 'Tools');
+  await dialog('New snippet').getByRole('button', { name: 'Save' }).click();
+  await button('Tools category').click();
+  await p.fill('[aria-label="Search snippets"]', 'example');
+  assert.ok(await button('Edit /example').isVisible());
+  await p.fill('[aria-label="Search snippets"]', '');
+  assert.strictEqual(await button('Edit /example').count(), 0, 'search preserves collapsed state');
+  await p.getByRole('tab', { name: /Prompts/ }).click();
+  await button('Manage Writing category').click();
+  p.once('dialog', d => d.accept());
+  await dialog('Manage category').getByRole('button', { name: 'Delete' }).click();
+  assert.strictEqual(await p.locator('[data-category="Writing"]').count(), 0);
+  assert.strictEqual(await p.locator('[data-category="General"] [aria-label="Edit Alpha prompt"]').count(), 1);
+  await ctx.close();
+  ok('drawer organization: categories, editors, reorder, drag, collapse and search');
+}
+
 // ---------- two tabs: a save in one tab must not be overwritten by a tab that was opened earlier
 async function twoTabs() {
   const ctx = await launch(1000, 900);
@@ -901,9 +1037,10 @@ async function twoTabs() {
   const A = await open(ctx, PAGE);
   await A.click('#dck-fab');
   await memTab(A).click();
-  await A.fill('[aria-label="New note key"]', 'my city');
-  await A.fill('[aria-label="New note value"]', 'Sample City');
-  await A.locator('.dck-btn.primary:has-text("Add")').click();
+  await A.getByRole('button', { name: 'New note', exact: true }).click();
+  await A.fill('[aria-label="Key"]', 'my city');
+  await A.fill('[aria-label="Value"]', 'Sample City');
+  await A.getByRole('dialog', { name: 'New note' }).getByRole('button', { name: 'Save' }).click();
   await B.waitForFunction(() => { const t = Array.from(document.querySelectorAll('[role=tab]')).find((x) => x.textContent.indexOf('Memory') === 0); return !!t && /1$/.test(t.textContent); }, null, { timeout: 3000 });
   ok('a note added in one tab shows up in the other without a reload');
   const sw = 'input[aria-label="Enable DeepSeek Kit"]';
@@ -914,6 +1051,150 @@ async function twoTabs() {
   assert.ok(/1$/.test(txt), 'the note was lost after the other tab saved (tab shows "' + txt + '")');
   assert.ok(await C.locator(sw).isChecked(), 'switch state');
   ok('a save in the older tab does not erase the new note');
+  await ctx.close();
+}
+
+// ---------- First message memory notes: what really goes out, with every prompt switched off
+// The mocked chat page behaves like the site for sending: Enter records the box's text in window.__sent and clears the box,
+// and a message sent from the new-chat screen moves the page to a chat address, as the real site does.
+async function firstMessageMemory() {
+  const ctx = await launch(1000, 900);
+  const MARK = '[DeepSeek Kit]';
+  const PAGE = '<body><textarea></textarea><script>'
+    + 'window.__sent = [];'
+    + 'const ta = document.querySelector("textarea");'
+    + 'ta.addEventListener("keydown", (e) => {'
+    + ' if (e.key !== "Enter" || e.shiftKey) return;'
+    + ' e.preventDefault();'
+    + ' if (!ta.value.trim()) return;'
+    + ' window.__sent.push(ta.value);'
+    + ' const msg = document.createElement("div"); msg.className = "ds-message"; msg.textContent = ta.value; document.body.insertBefore(msg, ta);'
+    + ' Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(ta, "");'
+    + ' ta.dispatchEvent(new Event("input", { bubbles: true }));'
+    + ' if (location.pathname === "/") history.pushState({}, "", "/a/chat/s/" + Date.now());'
+    + '});'
+    + '</script></body>';
+  const HOME = 'https://chat.deepseek.com/';
+  const sentCount = (p) => p.evaluate(() => window.__sent.length);
+  const strip = (p) => p.evaluate(() => document.getElementById('dck-strip').textContent);
+  const waitStrip = (p, re) => p.waitForFunction((src) => new RegExp(src).test(document.getElementById('dck-strip').textContent), re.source, { timeout: 4000 });
+  const tab = (p, name) => p.locator('[role=tab]:has-text("' + name + '")').click();
+  const setMode = async (p, visible) => {
+    await p.click('#dck-fab');
+    await p.click('#dck-drawer .dck-seg:has-text("' + (visible ? 'Visible' : 'Hidden') + '")');
+    await close(p);
+  };
+  // Types a message and presses Enter. In Visible mode a due context lands in the box first and a second Enter sends it.
+  // Returns the text the page received.
+  const send = async (p, text, visible, expectContext) => {
+    const before = await sentCount(p);
+    await p.locator('textarea').click();
+    await p.keyboard.type(text);
+    await p.keyboard.press('Enter');
+    if (visible) {
+      await p.waitForTimeout(250);
+      const box = await p.locator('textarea').inputValue();
+      if (expectContext) {
+        assert.ok(box.startsWith(MARK) && box.endsWith(text), 'Visible mode puts the context in the box for review: ' + box);
+        assert.strictEqual(await sentCount(p), before, 'Visible mode does not send until you press Enter again');
+        await p.keyboard.press('Enter');
+      } else {
+        assert.strictEqual(box, '', 'nothing is due, so the first Enter sends');
+      }
+    }
+    await p.waitForFunction((n) => window.__sent.length > n, before, { timeout: 6000 });
+    return (await p.evaluate(() => window.__sent))[before];
+  };
+  const withNotes = (t, label) => {
+    assert.ok(t.startsWith(MARK) && t.includes('[End of Instructions]'), label + ': wrapped context: ' + t);
+    assert.ok(t.includes('- intro note: Reply in Spanish') && t.includes('- my name: Ana'), label + ': both notes: ' + t);
+    assert.ok(!t.includes('Instructions (') , label + ': no prompt is part of it: ' + t);
+  };
+  const plain = (t, text, label) => assert.strictEqual(t, text, label + ': no context: ' + t);
+
+  // ----- set up: every built-in prompt off, so no prompt is ever due
+  const p0 = await open(ctx, PAGE, HOME);
+  await p0.click('#dck-fab');
+  for (const name of ['Default', 'Visuals', 'Questions']) await p0.locator('input[aria-label="Enable ' + name + ' prompt"]').evaluate((el) => el.click());
+  await close(p0);
+  await waitStrip(p0, /Nothing is due/);
+  plain(await send(p0, 'plain', false, false), 'plain', 'control, before any note exists');
+  ok('first-message memory: with every prompt off and no notes nothing is added (control)');
+
+  // ----- one First message note and one Always note
+  await p0.click('#dck-fab');
+  await tab(p0, 'Memory');
+  const addNote = async (key, value, when) => {
+    await p0.getByRole('button', { name: 'New note', exact: true }).click();
+    await p0.fill('[aria-label="Key"]', key);
+    await p0.fill('[aria-label="Value"]', value);
+    await p0.selectOption('[aria-label="When to include"]', when);
+    await p0.getByRole('dialog', { name: 'New note' }).getByRole('button', { name: 'Save' }).click();
+  };
+  await addNote('intro note', 'Reply in Spanish', 'first');
+  await addNote('my name', 'Ana', 'always');
+  await close(p0);
+  await p0.close();
+
+  for (const visible of [false, true]) {
+    const mode = visible ? 'Visible' : 'Hidden';
+    const p = await open(ctx, PAGE, HOME);
+    await setMode(p, visible);
+    await waitStrip(p, /2 memories/); // the new-chat screen: the first message is due although no prompt is
+
+    // First message, no prompt due: the notes go out
+    withNotes(await send(p, 'first question', visible, true), mode + ' first message');
+    ok('first-message memory (' + mode + '): the first message carries the notes with every prompt off');
+
+    // The page moves to the chat address; the count is carried over
+    await p.waitForFunction(() => location.pathname.indexOf('/a/chat/s/') === 0);
+    await p.waitForTimeout(800);
+    await waitStrip(p, /Nothing is due/);
+    plain(await send(p, 'second question', visible, false), 'second question', mode + ' second message');
+    ok('first-message memory (' + mode + '): the second message carries nothing, not even the Always note');
+
+    // Insert now overrides the schedule, in the middle of the chat
+    await p.locator('textarea').click();
+    await p.keyboard.type('third question');
+    await p.click('#dck-fab');
+    await p.click('#dck-drawer .dck-foot .dck-btn.primary:has-text("Insert now")');
+    const box = await p.locator('textarea').inputValue();
+    withNotes(box, mode + ' Insert now (box)');
+    assert.ok(box.endsWith('third question'), 'your text stays after the context');
+    await close(p);
+    await p.locator('textarea').press('Enter');
+    await p.waitForFunction(() => window.__sent.length >= 3, null, { timeout: 6000 });
+    const third = (await p.evaluate(() => window.__sent))[2];
+    withNotes(third, mode + ' Insert now (sent)');
+    assert.strictEqual(third.split(MARK).length - 1, 1, 'the context is in the message once');
+    ok('first-message memory (' + mode + '): Insert now adds the notes mid-chat, once, and Enter sends them');
+
+    // Back to a new chat: the first message is due again
+    await p.evaluate(() => history.pushState({}, '', '/'));
+    await p.waitForTimeout(800);
+    await waitStrip(p, /2 memories/);
+    withNotes(await send(p, 'new chat question', visible, true), mode + ' new chat');
+    ok('first-message memory (' + mode + '): a new chat gets the notes again');
+
+    // Reload the chat that new-chat message created: an existing chat is never "first message" again
+    await p.waitForFunction(() => location.pathname.indexOf('/a/chat/s/') === 0);
+    await p.waitForTimeout(800);
+    await p.reload();
+    await p.waitForSelector('#dck-fab');
+    await waitStrip(p, /Nothing is due/);
+    plain(await send(p, 'after reload', visible, false), 'after reload', mode + ' after reload');
+    ok('first-message memory (' + mode + '): reloading an existing chat does not send the notes again');
+    assert.deepStrictEqual(p.errs, [], 'no page errors');
+    await p.close();
+
+    // A chat this profile has no record of (opened from history) counts as started
+    const old = await open(ctx, PAGE, 'https://chat.deepseek.com/a/chat/s/never-seen-' + mode.toLowerCase());
+    await waitStrip(old, /Nothing is due/);
+    plain(await send(old, 'old chat', visible, false), 'old chat', mode + ' unknown existing chat');
+    ok('first-message memory (' + mode + '): an existing chat opened for the first time gets nothing');
+    assert.deepStrictEqual(old.errs, [], 'no page errors');
+    await old.close();
+  }
   await ctx.close();
 }
 
@@ -1131,6 +1412,8 @@ async function collapseRecovery() {
     await fold();
     await thinkTimer();
     await twoTabs();
+    await firstMessageMemory();
+    await drawerOrganization();
     await noStarters();
     await settingsInfo();
   } catch (e) {

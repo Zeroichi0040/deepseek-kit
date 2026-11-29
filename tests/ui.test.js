@@ -66,7 +66,7 @@ async function boot(stored, memories) {
     a.doc.getElementById('dck-fab').click();
     assert.ok(a.drawer.classList.contains('open'));
     const t = a.text();
-    ['DeepSeek Kit', 'Context in chat', 'Visible', 'Hidden', 'Prompts', 'Memory', 'Snippets', 'Settings', 'Built-in', 'Yours', 'Custom prompt', 'New prompt', 'Insert now', 'Preview'].forEach((s) => assert.ok(t.includes(s), 'drawer shows ' + s));
+    ['DeepSeek Kit', 'Context in chat', 'Visible', 'Hidden', 'Prompts', 'Memory', 'Snippets', 'Settings', 'Built-in', 'General', 'Custom prompt', 'New prompt', 'Insert now', 'Preview'].forEach((s) => assert.ok(t.includes(s), 'drawer shows ' + s));
     assert.ok(a.tab('Prompts').getAttribute('aria-selected') === 'true');
     assert.ok(!t.includes('Multi-system'), 'multi-prompt switch is gone');
     console.log('ok  migration + drawer shell');
@@ -451,9 +451,16 @@ async function boot(stored, memories) {
     a.btn('Save').click();
     assert.strictEqual(a.saved.dck_settings.prompts[0].name, 'Short');
     assert.strictEqual(a.saved.dck_settings.prompts[0].text, 'Be very brief');
-    // new prompt, then delete it
+    // Cancel must not create an entry; save creates one, and it can be deleted.
     a.btn('New prompt').click();
+    assert.strictEqual(a.saved.dck_settings.prompts.length, 1);
+    a.btn('Cancel').click();
+    assert.strictEqual(a.saved.dck_settings.prompts.length, 1);
+    a.btn('New prompt').click();
+    a.drawer.querySelector('input[aria-label="Prompt name"]').value = 'Temporary';
+    a.btn('Save').click();
     assert.strictEqual(a.saved.dck_settings.prompts.length, 2);
+    a.btn('Edit Temporary prompt').click();
     a.btn('Delete').click();
     assert.strictEqual(a.saved.dck_settings.prompts.length, 1);
     // built-in default: edit then reset
@@ -477,14 +484,25 @@ async function boot(stored, memories) {
     a.tab('Memory').click();
     assert.ok(a.text().includes('Use memory') && a.text().includes('No notes yet') && a.text().includes('Token budget'));
     const q = (sel) => a.drawer.querySelector(sel);
-    a.btn('Add').click();
+    assert.ok(!a.text().includes('Notes are added whenever context is inserted'));
+    a.btn('About Token budget').click();
+    assert.ok(a.text().includes('0 means no limit'));
+    a.btn('New category').click();
+    q('input[aria-label="Category name"]').value = 'About me';
+    a.btn('Save').click();
+    a.btn('New note').click();
+    a.btn('Save').click();
     assert.strictEqual((a.saved.dck_memories || []).length, 0, 'empty add is rejected');
-    q('input[aria-label="New note key"]').value = 'my city';
-    q('input[aria-label="New note value"]').value = 'Sample City';
-    q('input[aria-label="New note category"]').value = 'About me';
-    q('select[aria-label="New note: when to include"]').value = 'called';
-    a.btn('Add').click();
-    assert.strictEqual(JSON.stringify(a.saved.dck_memories), JSON.stringify([{ key: 'my city', value: 'Sample City', importance: 'called', category: 'About me', enabled: true }]));
+    assert.ok(q('.dck-item-overlay'), 'validation keeps the editor open');
+    q('input[aria-label="Key"]').value = 'my city';
+    q('textarea[aria-label="Value"]').value = 'Sample City';
+    q('select[aria-label="Category"]').value = 'About me';
+    assert.ok(Array.from(q('select[aria-label="When to include"]').options).some(o => o.value === 'first'), 'new editor offers First message');
+    q('select[aria-label="When to include"]').value = 'called';
+    a.btn('Save').click();
+    assert.ok(a.saved.dck_memories[0].id, 'new notes get a stable id');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(a.saved.dck_memories.map(({ id, ...note }) => note))), [{ key: 'my city', value: 'Sample City', importance: 'called', category: 'About me', enabled: true }]);
+    assert.ok(!q('.dck-item-overlay'), 'saving closes the note editor');
     assert.ok(a.text().includes('my city') && a.text().includes('About me') && a.text().includes('Included when mentioned'));
     assert.ok(a.text().includes('Not mentioned'), 'status idle: ' + a.text());
     // live status follows the message box
@@ -505,6 +523,18 @@ async function boot(stored, memories) {
     a.btn('Save').click();
     const m0 = a.saved.dck_memories[0];
     assert.ok(m0.key === 'home city' && m0.value === 'Example City' && m0.importance === 'always' && m0.category === 'About me', JSON.stringify(m0));
+    // first-message option: offered when adding and editing, saved, labelled, and due in a fresh chat
+    a.btn('Edit home city').click();
+    assert.ok(Array.from(q('select[aria-label="When to include"]').options).some((o) => o.value === 'first'), 'editor offers First message');
+    q('select[aria-label="When to include"]').value = 'first';
+    a.btn('Save').click();
+    assert.strictEqual(a.saved.dck_memories[0].importance, 'first');
+    assert.ok(a.text().includes('Included with the first message'), 'row label: ' + a.text());
+    assert.ok(a.text().includes('In next message'), 'a first note is due in a new chat: ' + a.text());
+    a.btn('Edit home city').click();
+    q('select[aria-label="When to include"]').value = 'always';
+    a.btn('Save').click();
+    assert.strictEqual(a.saved.dck_memories[0].importance, 'always');
     // budget
     const bud = q('input[aria-label="Memory token budget"]');
     bud.value = '300'; bud.dispatchEvent(new a.w.Event('change', { bubbles: true }));
@@ -516,6 +546,43 @@ async function boot(stored, memories) {
     a.btn('Delete').click();
     assert.strictEqual(JSON.stringify(a.saved.dck_memories), '[]');
     console.log('ok  memory tab');
+  }
+
+  // ---------- 5b. Memory tab: eligible is not the same as in the next message ----------
+  {
+    // every built-in prompt off and no custom prompt: nothing is scheduled for the first message of a chat
+    const a = await boot({ defaultEnabled: false, visualsPrompt: false, askPrompt: false }, [
+      { key: 'my name', value: 'Ana', importance: 'always' },
+      { key: 'intro', value: 'Reply in Spanish', importance: 'first', enabled: false },
+    ]);
+    a.tab('Memory').click();
+    const q = (sel) => a.drawer.querySelector(sel);
+    const badge = (i) => q('.dck-status[data-mi="' + i + '"]').textContent;
+    const line = () => q('#dck-membudget').textContent;
+    assert.strictEqual(badge(0), 'Eligible, nothing due', 'always note with nothing due: ' + badge(0));
+    assert.strictEqual(badge(1), 'Off');
+    assert.ok(/^No memory goes into the next message \(nothing is due\)\. ~\d+ tokens are eligible$/.test(line()), line());
+    assert.ok(!a.text().includes('In next message'), 'nothing is in the next message');
+    // the same note shows as in the next message once a first-message note is switched on: the first message is now due
+    q('[aria-label="Enable intro"]').click();
+    await sleep(80);
+    assert.strictEqual(badge(0), 'In next message', 'badge: ' + badge(0));
+    assert.strictEqual(badge(1), 'In next message');
+    assert.ok(/^~\d+ tokens in the next message$/.test(line()), line());
+    // a token budget is shown against the scheduled amount
+    const bud = q('input[aria-label="Memory token budget"]');
+    bud.value = '300'; bud.dispatchEvent(new a.w.Event('change', { bubbles: true }));
+    assert.ok(/^~\d+ of 300 tokens in the next message$/.test(line()), line());
+    // switching the first-message note off again takes the first message out of the schedule
+    q('[aria-label="Enable intro"]').click();
+    await sleep(80);
+    assert.strictEqual(badge(0), 'Eligible, nothing due');
+    assert.ok(/^No memory goes into the next message \(nothing is due\)\. ~\d+ of 300 tokens are eligible$/.test(line()), line());
+    // the Kit switched off: nothing can go out, so the notes read as paused
+    a.toggle('Enable DeepSeek Kit');
+    await sleep(80);
+    assert.strictEqual(badge(0), 'Paused', 'Kit off: ' + badge(0));
+    console.log('ok  memory tab: eligible vs in next message');
   }
 
   // ---------- 6. Snippets tab + slash picker ----------
@@ -532,7 +599,9 @@ async function boot(stored, memories) {
     a.drawer.querySelector('.dck-search').dispatchEvent(new a.w.Event('input', { bubbles: true }));
     // new snippet
     a.btn('New snippet').click();
-    assert.strictEqual(a.saved.dck_settings.snippets.length, 3);
+    a.btn('Cancel').click();
+    a.btn('New snippet').click();
+    assert.ok(!a.saved.dck_settings || a.saved.dck_settings.snippets.length === 2, 'creation is deferred until Save');
     const nm = a.drawer.querySelector('input[aria-label="Snippet name"]');
     const tx = a.drawer.querySelector('textarea[aria-label="Snippet text"]');
     nm.value = 'Commit Message'; tx.value = 'Write a commit message for: ';
@@ -544,6 +613,7 @@ async function boot(stored, memories) {
     Array.from(a.drawer.querySelectorAll('.dck-vchip')).find((b) => b.textContent === '{{selection}}').click();
     assert.strictEqual(tx.value, 'Write a commit message for: {{selection}}');
     a.btn('Save').click();
+    assert.strictEqual(a.saved.dck_settings.snippets.length, 3);
     const saved = a.saved.dck_settings.snippets[0];
     assert.strictEqual(saved.name, 'commit-message');
     assert.strictEqual(saved.text, 'Write a commit message for: {{selection}}');
@@ -590,6 +660,8 @@ async function boot(stored, memories) {
     assert.ok(a.ta.value.includes('Instructions (Custom):') && a.ta.value.endsWith('hello') && !a.ta.value.includes('{{'));
     const e2 = a.key(a.ta, 'Enter');
     assert.ok(!e2.defaultPrevented, 'second Enter sends');
+    a.type(a.ta, ''); // the site takes the message and clears the box: that is what counts it
+    await sleep(250);
     a.type(a.ta, 'again');
     assert.ok(!a.key(a.ta, 'Enter').defaultPrevented && a.ta.value === 'again', 'nothing due on message 2');
     assert.ok(a.doc.getElementById('dck-strip').textContent.includes('Nothing is due'), 'strip says nothing due');
@@ -645,6 +717,48 @@ async function boot(stored, memories) {
     const ver = JSON.parse(read('manifest.json')).version;
     assert.ok(readme.indexOf('**Current version:** ' + ver) !== -1, 'README shows the manifest version');
     console.log('ok  settings wording and README version');
+  }
+
+  // Backup import through the actual drawer handler, with a simulated file picker.
+  {
+    const original = { enabled: true, prompts: [{ id: 'p', name: 'Original', text: 'keep' }], snippets: [{ id: 's', name: 'original', text: 'keep' }] };
+    const a = await boot(original, [{ id: 'm', key: 'original', value: 'keep' }]);
+    a.doc.getElementById('dck-fab').click();
+    a.tab('Settings').click();
+    Array.from(a.drawer.querySelectorAll('.dck-acchead')).find(b => b.textContent.includes('Backup')).click();
+    let confirmations = 0;
+    let approve = false;
+    a.w.confirm = () => { confirmations++; return approve; };
+    const select = async (data) => {
+      const input = a.drawer.querySelector('input[aria-label="Import file"]');
+      assert.ok(input, 'import input exists');
+      const json = JSON.stringify(data);
+      Object.defineProperty(input, 'files', { configurable: true, value: [{ size: json.length, text: async () => json }] });
+      // JSDOM does not implement File.text or a real chooser; emulate its selected filename.
+      Object.defineProperty(input, 'value', { configurable: true, writable: true, value: 'fake-backup.json' });
+      input.dispatchEvent(new a.w.Event('change', { bubbles: true }));
+      await sleep(50);
+      assert.equal(input.value, '', 'file input reset even on cancellation/error');
+    };
+    const backup = { memories: [{ key: 'replacement', value: 'new' }] };
+    await select({ settings: { enabled: 'invalid' }, memories: [] });
+    assert.equal(confirmations, 0, 'invalid backup never prompts');
+    assert.ok(!a.saved.dck_settings, 'invalid backup never writes');
+    await select(backup);
+    assert.equal(confirmations, 1, 'valid backup prompts');
+    assert.ok(!a.saved.dck_settings, 'cancelled backup never writes');
+    approve = true;
+    await select(backup); // same selection after cancellation
+    assert.equal(confirmations, 2);
+    assert.equal(a.saved.dck_memories[0].key, 'replacement');
+    assert.equal(a.saved.dck_settings.prompts[0].text, 'keep');
+    assert.equal(a.saved.dck_settings.snippets[0].text, 'keep');
+    assert.equal(a.saved.dck_settings.enabled, true);
+    await select({ settings: { enabled: false, prompts: [{ name: 'New', text: 'new' }] } });
+    assert.equal(a.saved.dck_settings.enabled, false);
+    assert.equal(a.saved.dck_settings.prompts[0].text, 'new');
+    assert.equal(a.saved.dck_memories[0].key, 'replacement', 'settings-only import preserves memory');
+    console.log('ok  backup validation, cancellation, retry, and section replacement');
   }
 
   console.log('\nall smoke tests passed');

@@ -5,11 +5,11 @@
   'use strict';
 
   const {
-    BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanMemories, visualsPromptText, VARIABLES, migrateSettings, hasLegacyKeys, tokens, applyVariables, shouldInject,
+    BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanMemories, visualsPromptText, VARIABLES, migrateSettings, hasLegacyKeys, validateBackup, tokens, applyVariables, shouldInject,
     buildPrefix, summarize, describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList,
     cleanSnippetName, filterSnippets, searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,
-    langFromClass, detectBlock, suggestFilename, uniqueName, makeZip, MEMORY_GENERAL, memoryStatuses,
-    memoryTokens, groupMemories, cleanCategory, resolveCount, pruneCounts, MARKER_START,
+    langFromClass, detectBlock, suggestFilename, uniqueName, makeZip,
+    memoryUsage, resolveCount, addCounts, pruneCounts, MARKER_START,
   } = globalThis.DCK_LIB;
   const SITE = globalThis.DCK_SITE;
   const VIS = globalThis.DCK_VIS;
@@ -51,7 +51,7 @@
   }
   let settings = migrateSettings({});
   let memories = [];
-  const ui = { drawer: null, strip: null, tab: 'prompts', editingId: null, editingSnippetId: null, editingMemory: null, settingsOpen: null, helpOpen: null, search: '', showAllVars: false, preview: null, diagAll: false, diagEvents: false };
+  const ui = { drawer: null, strip: null, tab: 'prompts', editingId: null, editingSnippetId: null, editingMemory: null, categoryEdit: null, dragPrompt: null, settingsOpen: null, helpOpen: null, search: '', showAllVars: false, preview: null, diagAll: false, diagEvents: false };
   let bypass = false; // true while we dispatch our own Enter
   let counts = {}; // messages sent per chat path, saved so a page refresh does not forget them
   let newChatCount = 0; // messages sent from the new-chat screen ("/") before the page moves to the chat's own URL
@@ -60,16 +60,107 @@
   function getCount(path) {
     return path === '/' ? newChatCount : resolveCount(counts, path);
   }
-  function setCount(path, n) {
-    if (path === '/') { newChatCount = n; return; }
+
+  // The counters are shared by every open tab, so a tab never stores its own copy of them. It stores increments:
+  // pendingAdds waits to be saved, inflightAdds is being saved right now, and the stored copy plus both is what this
+  // tab shows (counts). Saving is read-add-write, one at a time inside this tab (countQueue) and across tabs (a Web
+  // Lock), so two tabs sending in the same chat each add 1 and two tabs on different chats each keep their entry.
+  // Reset all bumps countEpoch: a save that was already reading when it happened sees the new epoch and writes nothing.
+  let pendingAdds = {};
+  let pendingFresh = {}; // chats whose very first messages these are: no earlier message to assume (see resolveCount)
+  let inflightAdds = {};
+  let inflightFresh = {};
+  let countEpoch = 0; // bumped by this tab's Reset all: a save already reading must write nothing
+  let countGen = ''; // which Reset all the counters belong to (stored beside them, so every tab sees a reset)
+  let countQueue = Promise.resolve();
+  const lastError = () => typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError;
+  function storeGet(keys) {
+    return new Promise((resolve, reject) => {
+      try {
+        store.get(keys, (r) => { const e = lastError(); if (e) reject(new Error(e.message)); else resolve(r); });
+      } catch (e) { reject(e); }
+    });
+  }
+  function storePut(obj) {
+    return new Promise((resolve, reject) => {
+      try {
+        store.set(obj, () => { const e = lastError(); if (e) reject(new Error(e.message)); else { storage.error = ''; resolve(); } });
+      } catch (e) { reject(e); }
+    });
+  }
+  function withCountLock(fn) {
+    try {
+      if (navigator.locks && navigator.locks.request) return navigator.locks.request('dck_counts', fn);
+    } catch (e) { /* no Web Locks here: tabs are then only ordered by the storage itself */ }
+    return fn();
+  }
+  // A chat with no stored count starts at 1 (it already has messages) unless these are its first messages.
+  const startOf = (fresh) => (k) => (fresh[k] ? 0 : resolveCount({}, k));
+  function viewOf(stored) {
+    return pruneCounts(addCounts(addCounts(stored, inflightAdds, startOf(inflightFresh)), pendingAdds, startOf(pendingFresh)), 300);
+  }
+  function queueCounts(op) {
+    countQueue = countQueue.then(() => withCountLock(op)).catch((e) => storageFailed(e && e.message));
+    return countQueue;
+  }
+  async function flushCounts() {
+    if (!Object.keys(pendingAdds).length) return;
+    const epoch = countEpoch;
+    const gen = countGen;
+    const mine = pendingAdds;
+    const mineFresh = pendingFresh;
+    pendingAdds = {}; pendingFresh = {};
+    inflightAdds = mine; inflightFresh = mineFresh;
+    try {
+      const r = await storeGet(['dck_counts', 'dck_counts_gen']);
+      if (epoch !== countEpoch) return;
+      if ((r && r.dck_counts_gen || '') !== gen) { // another tab did Reset all after these messages were counted here
+        countGen = (r && r.dck_counts_gen) || '';
+        pendingAdds = {}; pendingFresh = {};
+        counts = viewOf(r && r.dck_counts);
+        return;
+      } // Reset all happened while reading: these increments belong to counts that were just wiped
+      const merged = pruneCounts(addCounts(r && r.dck_counts, mine, startOf(mineFresh)), 300);
+      await storePut({ dck_counts: merged });
+      if (epoch === countEpoch) { inflightAdds = {}; inflightFresh = {}; counts = viewOf(merged); }
+    } catch (e) {
+      if (epoch === countEpoch) { // keep them for the next save
+        pendingAdds = addCounts(mine, pendingAdds);
+        pendingFresh = Object.assign({}, mineFresh, pendingFresh);
+      }
+      throw e;
+    } finally {
+      if (epoch === countEpoch) { inflightAdds = {}; inflightFresh = {}; }
+    }
+  }
+  // fresh: the chat is brand new (its first message(s) came from the new-chat screen)
+  function addCount(path, n, fresh) {
+    if (path === '/') { newChatCount += n; return; }
+    const has = Object.prototype.hasOwnProperty.call(counts, path);
+    const v = (has ? Number(counts[path]) || 0 : fresh ? 0 : resolveCount(counts, path)) + n;
     delete counts[path]; // re-insert so the most recent chats stay at the end
-    counts[path] = n;
-    counts = pruneCounts(counts, 300);
-    storeSet({ dck_counts: counts });
+    counts[path] = v;
+    pendingAdds[path] = (pendingAdds[path] || 0) + n;
+    if (fresh) pendingFresh[path] = true;
+    queueCounts(flushCounts);
+  }
+  function resetCounts() {
+    countEpoch++;
+    counts = {};
+    pendingAdds = {}; pendingFresh = {};
+    inflightAdds = {}; inflightFresh = {};
+    countGen = newId();
+    const gen = countGen;
+    queueCounts(() => storePut({ dck_counts: {}, dck_counts_gen: gen }));
+  }
+  // A change to the stored counters made by another tab (or echoed back from this one). Reset all stores an empty
+  // object, which then clears them here too (what this tab has not saved yet is kept).
+  function adoptCounts(stored) {
+    counts = viewOf(stored);
   }
 
   function kitVersion() {
-    try { return chrome.runtime.getManifest().version; } catch (e) { return '0.4.1'; }
+    try { return chrome.runtime.getManifest().version; } catch (e) { return 'unknown'; }
   }
 
   function load() {
@@ -79,13 +170,14 @@
         fabPos = cleanFab(r.dck_fab);
         settings = migrateSettings(r.dck_settings);
         memories = cleanMemories(r.dck_memories);
-        let dirty = hasLegacyKeys(r.dck_settings) || (r.dck_settings && 'starterSeeded' in r.dck_settings);
+        const dirty = hasLegacyKeys(r.dck_settings);
+        countGen = typeof r.dck_counts_gen === 'string' ? r.dck_counts_gen : '';
         counts = r.dck_counts && typeof r.dck_counts === 'object' && !Array.isArray(r.dck_counts) ? r.dck_counts : {};
         if (dirty) save(); // write the migrated shape back once
         resolve();
       };
       try {
-        store.get(['dck_settings', 'dck_memories', 'dck_counts', 'dck_fab'], (r) => {
+        store.get(['dck_settings', 'dck_memories', 'dck_counts', 'dck_counts_gen', 'dck_fab'], (r) => {
           const e = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError;
           if (e) storage.error = e.message;
           done(r);
@@ -106,13 +198,19 @@
     try {
       if (!chrome.storage.onChanged) return;
       chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== 'local' || !changes.dck_rev || myRevs.indexOf(changes.dck_rev.newValue) >= 0) return;
+        if (area !== 'local') return;
+        if (changes.dck_counts_gen) {
+          const g = changes.dck_counts_gen.newValue || '';
+          if (g !== countGen) { countGen = g; pendingAdds = {}; pendingFresh = {}; } // a reset elsewhere: unsaved increments here are from before it
+        }
+        if (changes.dck_counts) adoptCounts(changes.dck_counts.newValue);
+        if (!changes.dck_rev || myRevs.indexOf(changes.dck_rev.newValue) >= 0) return;
         const s = changes.dck_settings;
         const m = changes.dck_memories;
         if (s && s.newValue) settings = migrateSettings(s.newValue);
         if (m && Array.isArray(m.newValue)) memories = cleanMemories(m.newValue);
-        const editing = ui.editingId !== null || ui.editingSnippetId !== null || ui.editingMemory !== null;
-        ui.editingId = null; ui.editingSnippetId = null; ui.editingMemory = null;
+        const editing = ui.editingId !== null || ui.editingSnippetId !== null || ui.editingMemory !== null || ui.categoryEdit !== null;
+        ui.editingId = null; ui.editingSnippetId = null; ui.editingMemory = null; ui.categoryEdit = null; ui.dragPrompt = null;
         applyFold();
         render();
         syncAll();
@@ -134,7 +232,7 @@
     const p = location.pathname;
     if (p !== lastPath) {
       if (lastPath === '/' && p !== '/') {
-        if (newChatCount > 0) setCount(p, newChatCount);
+        if (newChatCount > 0) addCount(p, newChatCount, true);
         newChatCount = 0;
       }
       lastPath = p;
@@ -182,7 +280,7 @@
     if (!text.trim()) { if (force) toast('Type a message first'); return false; }
     if (alreadyHasContext(text)) { if (force) toast('Context is already in the message'); return false; }
     const count = chatCount();
-    if (!force && !shouldInject(settings, count)) return false;
+    if (!force && !shouldInject(settings, count, memories)) return false;
     const prefix = buildPrefix(settings, memories, text, count, force, ctxFor(count));
     if (!prefix) { if (force) toast('Nothing to insert - switch on a prompt or add a memory note'); return false; }
     setNativeValue(el, prefix + text);
@@ -190,11 +288,16 @@
     return true;
   }
 
-  // ---------- Sending (used only by "hide inserted context" mode) ----------
+  // ---------- Sending ----------
+  // The one place that knows how a message is sent and how to tell that it went out. "Sent" always means the same
+  // thing: the message box is empty again (or the site replaced it). Hidden mode and question forms both use
+  // sendWithConfirmation; the message counter (watchSend) uses the same test, so a count and a send never disagree.
   function clickSend(el) {
     const b = SITE.sendButton(el);
     if (!b) return false;
-    b.click();
+    const was = bypass;
+    bypass = true; // our own click: the Kit's click handler must not treat it as a new send
+    try { b.click(); } finally { bypass = was; }
     return true;
   }
 
@@ -214,31 +317,169 @@
     }
     return event.defaultPrevented;
   }
-  function waitForSent(el, ms, done) {
-    const t0 = Date.now();
-    const tick = () => {
-      if (!el.isConnected || !alreadyHasContext(el.value)) { done(true); return; }
-      if (Date.now() - t0 >= ms) { done(false); return; }
+
+  const boxCleared = (el) => !el.isConnected || !el.value.trim();
+
+  // Polls check() every 100 ms; resolves with its first truthy value, or null once `ms` have passed.
+  function waitFor(check, ms) {
+    return new Promise((resolve) => {
+      const t0 = Date.now();
+      const tick = () => {
+        const r = check();
+        if (r) { resolve(r); return; }
+        if (Date.now() - t0 >= ms) { resolve(null); return; }
+        setTimeout(tick, 100);
+      };
       setTimeout(tick, 100);
-    };
-    setTimeout(tick, 100);
+    });
   }
-  function triggerSend(el) {
-    const enterHandled = pressEnter(el, true);
-    waitForSent(el, enterHandled ? SEND_ACK_WAIT : SEND_WAIT, (sent) => {
-      if (sent) { delete el.dataset.dckCounted; logEvent('Hidden send: message went out on Enter'); return; }
-      if (enterHandled) {
+
+  // ----- what you typed vs what the site did to the box
+  // beforeinput fires only for real edits (typing, paste, cut, delete, IME); the site clearing the box after a send
+  // fires nothing. When it fires the box still holds the old value: empty means the site already cleared it (the
+  // earlier message went out, and this is a new draft); anything else means you are changing the draft.
+  const editStamp = new WeakMap(); // how many times you changed the draft in this box
+  const editsOf = (el) => editStamp.get(el) || 0;
+  document.addEventListener('beforeinput', (e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLTextAreaElement)) return;
+    if (el.value.trim()) editStamp.set(el, editsOf(el) + 1);
+    editedBox(el);
+  }, true);
+
+  // Presses Enter in the message box and watches for the box to clear. Resolves with
+  //   'sent'        the box cleared
+  //   'review'      (reviewOnContext only) the Kit's own Enter handling put due context in the box instead of sending
+  //   'cancelled'   you changed the draft, or the page moved to another chat, before the fallback click: nothing more is sent
+  //   'unconfirmed' the site took the Enter but the box did not clear in time (it is never pressed again)
+  //   'nobutton'    the site ignored the Enter and no send button was found
+  //   'failed'      the site ignored the Enter and the one fallback click did not send either
+  // opts.skipKit: the Enter bypasses the Kit's own handler (the caller has already attached the context).
+  const hiddenSends = new WeakMap(); // box -> the hidden send in progress (its context is in the box until it clears)
+  async function sendWithConfirmation(el, opts) {
+    const o = opts || {};
+    const path = location.pathname;
+    const stamp = editsOf(el);
+    const hadContext = alreadyHasContext(el.value);
+    const earlier = hiddenSends.get(el);
+    const handled = pressEnter(el, !!o.skipKit);
+    // The Kit's own Enter handling started a hidden send: that is this send, and the context sitting in the box
+    // until the site clears it is not a "review".
+    const running = hiddenSends.get(el);
+    if (running && running !== earlier) return running;
+    if (o.reviewOnContext && !hadContext && alreadyHasContext(el.value)) return 'review';
+    const base = el.value;
+    const state = () => {
+      if (editsOf(el) !== stamp) return 'cancelled'; // you changed or deleted the draft: an empty box is then not a send
+      if (boxCleared(el)) return 'sent';
+      if (el.value !== base) return 'cancelled';
+      return null;
+    };
+    const first = await waitFor(state, handled ? SEND_ACK_WAIT : SEND_WAIT);
+    if (first) return first;
+    if (handled) return 'unconfirmed';
+    const now = state();
+    if (now) return now;
+    if (location.pathname !== path) return 'cancelled'; // the fallback click would send into another chat
+    if (!clickSend(el)) return 'nobutton';
+    logEvent('Send: used the send button');
+    return (await waitFor(state, SEND_WAIT)) || 'failed';
+  }
+
+  // Hidden mode: the context is already in the box; send it and say so when that did not work out.
+  function hiddenSend(el) {
+    const p = sendWithConfirmation(el, { skipKit: true }).then((r) => {
+      if (r === 'sent') logEvent('Hidden send: message went out');
+      else if (r === 'cancelled') logEvent('Hidden send cancelled: the draft or the chat changed');
+      else if (r === 'unconfirmed') {
         logEvent('Hidden send was handled but not confirmed');
         toast('Enter was accepted but the send was not confirmed - check the chat before trying again');
-        return;
+      } else if (r === 'nobutton') {
+        logEvent('Hidden send failed: no send button found');
+        toast('Could not send automatically - press Enter to send');
+      } else {
+        logEvent('Hidden send not confirmed');
+        toast('Could not confirm the message was sent - check it, then press Enter if needed');
       }
-      if (!clickSend(el)) { logEvent('Hidden send failed: no send button found'); toast('Could not send automatically - press Enter to send'); return; }
-      logEvent('Hidden send: used the send button');
-      waitForSent(el, SEND_WAIT, (sent2) => {
-        if (sent2) delete el.dataset.dckCounted;
-        else { logEvent('Hidden send not confirmed'); toast('Could not confirm the message was sent - check it, then press Enter if needed'); }
-      });
+      if (hiddenSends.get(el) === p) hiddenSends.delete(el);
+      return r;
     });
+    hiddenSends.set(el, p);
+    return p;
+  }
+
+  // ----- the message counter
+  // A message counts when it really leaves: once Enter (or a click on the send button) is followed by the box
+  // clearing. Counting on the keypress itself drifted whenever the site ignored it (Enter while a reply is still being
+  // written). Every send is its own record, so a second message sent right after the first is counted too; a record
+  // ends when the box clears (counted), when you change the draft (not counted: you cleared it yourself, or edited it
+  // and it is a different message now), or when 5 s pass without a clear.
+  const sends = new Set();
+  let sendTimer = 0;
+  // Compare the visible message rather than the inserted context (Hidden mode may have stripped it already).
+  const messageText = (text) => stripContext(text).replace(/\s+/g, ' ').trim();
+  const newChatPath = (path) => /^\/a\/chat\/s\/[^/]+\/?$/.test(path);
+  function finishSend(r, sent, destination) {
+    if (!sends.delete(r) || !sent) return;
+    if (destination) addCount(destination, 1, true);
+    else countSend(r.path);
+  }
+  // A home send may create its chat before its composer clears, or even before our first poll.
+  // Hold that attempt briefly for a newly rendered matching message; never infer a send from navigation alone.
+  // A second route change or a known conversation cancels the attempt.
+  function checkTransition(r, path) {
+    if (r.path !== '/' || !newChatPath(path) || (r.destination && r.destination !== path)) {
+      finishSend(r, false);
+      return;
+    }
+    if (!r.destination) {
+      if (Object.prototype.hasOwnProperty.call(counts, path)) { finishSend(r, false); return; }
+      r.destination = path;
+    }
+    const expected = messageText(r.text);
+    if (expected && SITE.chatMessages().some((m) => !r.messages.has(m) && messageText(m.textContent || '') === expected)) {
+      finishSend(r, true, path);
+    }
+  }
+  function checkSends() {
+    const now = Date.now();
+    Array.from(sends).forEach((r) => {
+      const path = location.pathname;
+      if (now - r.t0 >= SEND_ACK_WAIT) { finishSend(r, false); logEvent('Message not counted: send not confirmed'); }
+      else if (path !== r.path || r.destination) checkTransition(r, path);
+      else if (boxCleared(r.el)) finishSend(r, true);
+    });
+    if (!sends.size) { clearInterval(sendTimer); sendTimer = 0; }
+  }
+  function watchSend(el) {
+    const text = el.value;
+    const path = location.pathname;
+    for (const r of Array.from(sends)) {
+      if (r.el !== el) continue;
+      if (r.path !== path || r.destination) {
+        checkTransition(r, path);
+        finishSend(r, false); // a new explicit send supersedes an unresolved transition
+        continue;
+      }
+      if (r.text === text) return; // the same send, triggered twice (Enter and a click, or Enter pressed again)
+      finishSend(r, true); // the box holds something else now with no edit from you: the site cleared it and it was refilled
+    }
+    sends.add({ el, path, text, t0: Date.now(), messages: new Set(path === '/' ? SITE.chatMessages() : []) });
+    if (!sendTimer) sendTimer = setInterval(checkSends, 100);
+  }
+  // You are editing the box: a send that already went out (box cleared) counts, one still waiting is dropped.
+  function editedBox(el) {
+    Array.from(sends).forEach((r) => {
+      if (r.el !== el) return;
+      if (location.pathname !== r.path || r.destination) {
+        checkTransition(r, location.pathname);
+        finishSend(r, false);
+      } else finishSend(r, boxCleared(el));
+    });
+  }
+  // "/" is the new-chat screen: its messages are held in newChatCount until the page moves to the chat's own address.
+  function countSend(path) {
+    addCount(path, 1);
   }
 
   // ---------- Chips above the message box + the strip in the drawer ----------
@@ -340,6 +581,8 @@
     z.style.bottom = Math.max(8, window.innerHeight - r.top + CHIP_GAP) + 'px';
   }
 
+  const codeRenderingOn = () => settings.codeTools !== false || !!settings.lineNumbers;
+  let lastRecoveryScan = 0;
   function refreshAll(force) {
     applyFold(); // cheap and idempotent: puts the attribute back if the site ever removes it
     const sum = currentSummary();
@@ -351,7 +594,13 @@
     }
     positionChips();
     placeZip();
-    if (visOn() || vis.list.length) syncVisuals(); // also ends the wait on a block that stopped changing
+    // Recover missed host mutations periodically; check only tracked visuals between scans.
+    const recover = force || Date.now() - lastRecoveryScan >= 2000;
+    if (recover) {
+      lastRecoveryScan = Date.now();
+      if (!force && codeRenderingOn()) syncAll();
+    }
+    if (visOn() || vis.list.length) syncVisuals(recover ? null : vis.list.map(st => st.pre));
     updateMemoryStatus();
   }
 
@@ -476,44 +725,58 @@
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
       if (!settings.enabled || !settings.autoInsertOnEnter) return;
       if (!el.value.trim()) return;
-      const p = location.pathname;
-
-      if (alreadyHasContext(el.value)) {
-        // Context is already in the box: this Enter sends.
-        if (el.dataset.dckCounted) delete el.dataset.dckCounted;
-        else setCount(p, getCount(p) + 1);
-        return;
-      }
-      const count = getCount(p);
-      if (!shouldInject(settings, count)) {
-        setCount(p, count + 1);
-        return;
-      }
-
-      if (settings.showInjected !== false) {
-        // Visible mode: put the context in the box, you review it and press Enter again.
-        if (insertContext(false)) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          toast('Context added - review it, then press Enter to send');
-        } else {
-          setCount(p, count + 1);
-        }
-        return;
-      }
-
-      // Hidden mode: attach the context and send in one step; the inserted block is hidden in the chat view.
-      const prefix = buildPrefix(settings, memories, el.value, count, false, ctxFor(count));
-      if (!prefix) { setCount(p, count + 1); return; }
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      setCount(p, count + 1);
-      el.dataset.dckCounted = '1';
-      setNativeValue(el, prefix + el.value);
-      triggerSend(el);
+      onSendIntent(e, el);
     },
     true
   );
+
+  // A send made with the mouse goes through the same steps as Enter: due context is attached (or put in the box for
+  // review), the message is counted. Otherwise "first message" and "every N messages" schedules would depend on how you send.
+  document.addEventListener('click', (e) => {
+    if (bypass || !settings.enabled || !settings.autoInsertOnEnter || !(e.target instanceof Element)) return;
+    if (e.target.closest('#dck-drawer, .dck-vis')) return;
+    const el = getComposer();
+    if (!el || !el.value.trim()) return;
+    const b = SITE.sendButton(el, true); // only a button that says it sends: an unrelated toolbar click is left alone
+    if (b && b.contains(e.target)) onSendIntent(e, el);
+  }, true);
+
+  // The message in `el` is about to be sent by Enter or by a click on the send button (e is that event).
+  function onSendIntent(e, el) {
+    checkSends(); // reconcile a preceding send before evaluating the next schedule
+    const p = location.pathname;
+    if (alreadyHasContext(el.value)) {
+      // Context is already in the box: this one sends.
+      watchSend(el);
+      return;
+    }
+    const count = getCount(p);
+    if (!shouldInject(settings, count, memories)) {
+      watchSend(el);
+      return;
+    }
+
+    if (settings.showInjected !== false) {
+      // Visible mode: put the context in the box, you review it and send again.
+      if (insertContext(false)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        toast('Context added - review it, then send');
+      } else {
+        watchSend(el);
+      }
+      return;
+    }
+
+    // Hidden mode: attach the context and send in one step; the inserted block is hidden in the chat view.
+    const prefix = buildPrefix(settings, memories, el.value, count, false, ctxFor(count));
+    if (!prefix) { watchSend(el); return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    setNativeValue(el, prefix + el.value);
+    watchSend(el);
+    hiddenSend(el);
+  }
 
   // ---------- Hide the inserted block in the chat view (hidden mode only) ----------
   function stripNode(node) {
@@ -551,10 +814,17 @@
 
   function startObserver() {
     new MutationObserver((records) => {
-      if (settings.codeTools !== false || settings.lineNumbers) scheduleCodeScan();
+      const code = codeRenderingOn();
+      const visuals = visOn() || vis.list.length > 0;
+      if (code || visuals) {
+        const dirty = SITE.affectedCodeBlocks(records);
+        if (dirty.length) {
+          if (code) scheduleCodeScan(dirty);
+          if (visuals) scheduleVisScan(dirty);
+        }
+      }
       if (settings.collapseThinking) scheduleThinkScan();
       if (settings.enabled || tt.timer) scheduleThinkTimerScan();
-      if (visOn() || vis.list.length) scheduleVisScan();
       if (settings.showInjected !== false) return;
       const nodes = [];
       records.forEach((r) => {
@@ -636,7 +906,7 @@
 
   function toggleCard(title, sub, checked, onchange) {
     return h('div', { class: 'dck-card dck-rowcard' },
-      h('div', { class: 'dck-grow' }, h('div', { class: 'dck-name' }, title), h('div', { class: 'dck-sub' }, sub)),
+      h('div', { class: 'dck-grow' }, h('div', { class: 'dck-name' }, title), sub ? h('div', { class: 'dck-sub' }, sub) : null),
       sw(checked, onchange, title));
   }
 
@@ -675,6 +945,180 @@
     return wrap;
   }
 
+  // ---------- Shared drawer organization ----------
+  const GENERAL = 'General';
+  const BUILTIN_SECTION = 'Built-in';
+  const NEW_ITEM = Symbol('new item');
+  const org = (tab) => settings.drawerOrganization[tab];
+  const itemsFor = (tab) => tab === 'memory' ? memories : settings[tab];
+  const categoryName = (value) => {
+    const name = String(value || '').trim().replace(/\s+/g, ' ');
+    return !name || name.toLowerCase() === 'general' ? GENERAL : name;
+  };
+  function categoryNames(tab) {
+    const names = [GENERAL];
+    for (const raw of [...org(tab).categories, ...itemsFor(tab).map(x => x.category)]) {
+      const name = categoryName(raw);
+      if (tab === 'prompts' && name.toLowerCase() === 'built-in') continue;
+      if (!names.some(n => n.toLowerCase() === name.toLowerCase())) names.push(name);
+    }
+    return names;
+  }
+  function itemCategory(tab, item) {
+    const name = categoryName(item.category);
+    return categoryNames(tab).find(n => n.toLowerCase() === name.toLowerCase()) || GENERAL;
+  }
+  function setCategory(tab, item, name) {
+    item.category = name === GENERAL ? '' : name;
+  }
+  function categorySelect(tab, item) {
+    const selected = itemCategory(tab, item);
+    return h('select', { 'aria-label': 'Category' },
+      categoryNames(tab).map(name => h('option', { value: name, selected: name === selected }, name)));
+  }
+  function expandCategory(tab, name) {
+    org(tab).collapsed = org(tab).collapsed.filter(n => n !== name);
+  }
+  function newButton(label, action) {
+    return h('button', { type: 'button', class: 'dck-btn dashed', onclick: action }, icon('plus'), label);
+  }
+  function categoryButton(tab) {
+    return h('button', { type: 'button', class: 'dck-btn dck-new-category', onclick: () => { ui.categoryEdit = { tab, old: null }; render(); } }, icon('plus', 14), 'New category');
+  }
+  function categorySection(tab, name, rows, opts = {}) {
+    const open = opts.forceOpen || !org(tab).collapsed.includes(name);
+    const head = h('div', { class: 'dck-category-head' },
+      h('button', { type: 'button', class: 'dck-category-toggle', 'aria-expanded': String(!!open), 'aria-label': name + ' category', disabled: !!opts.forceOpen,
+        onclick: () => {
+          const list = org(tab).collapsed;
+          org(tab).collapsed = list.includes(name) ? list.filter(n => n !== name) : [...list, name];
+          commit(); render();
+        } }, icon('chev', 14), h('span', { class: 'dck-grow' }, name), h('span', { class: 'dck-faint' }, String(rows.length))),
+      opts.protected ? null : iconBtn('edit', 'Manage ' + name + ' category', () => { ui.categoryEdit = { tab, old: name }; render(); }));
+    if (tab === 'prompts' && name !== BUILTIN_SECTION) promptDrop(head, name, null);
+    const section = h('section', { class: 'dck-category', 'data-category': name }, head);
+    if (open) section.append(h('div', { class: 'dck-category-body' }, rows.length ? rows : h('div', { class: 'dck-hint' }, 'No items')));
+    return section;
+  }
+  function overlay(drawer, title, content, close) {
+    const panel = h('div', { class: 'dck-preview dck-item-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      h('div', { class: 'dck-head' }, h('span', { class: 'dck-title' }, title), iconBtn('close', 'Close editor', close)),
+      h('div', { class: 'dck-previewbody' }, content));
+    const siblings = Array.from(drawer.children);
+    siblings.forEach(el => { el.inert = true; });
+    drawer.append(panel);
+    panel.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+      if (e.key === 'Tab') {
+        const controls = Array.from(panel.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])')).filter(el => el.getClientRects().length);
+        const first = controls[0], last = controls[controls.length - 1];
+        if (!first || !last) return;
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    });
+    // Focus immediately after mounting, before the user can begin typing.
+    // Deferred focus can interrupt a later field's input and leave Save blocked by validation.
+    if (drawer.classList.contains('open')) {
+      const initial = panel.querySelector('input:not([style*="display:none"]), textarea') || panel.querySelector('button');
+      initial.focus({ preventScroll: true });
+    }
+  }
+  function categoryEditor(drawer) {
+    const { tab, old } = ui.categoryEdit;
+    const close = () => { ui.categoryEdit = null; render(); };
+    const input = h('input', { value: old || '', placeholder: 'Category name', 'aria-label': 'Category name' });
+    const save = () => {
+      const name = categoryName(input.value);
+      if (name === GENERAL || (tab === 'prompts' && name.toLowerCase() === 'built-in') ||
+        categoryNames(tab).some(n => n !== old && n.toLowerCase() === name.toLowerCase())) { toast('Choose a unique category name'); return; }
+      const data = org(tab);
+      if (old) {
+        itemsFor(tab).forEach(x => { if (itemCategory(tab, x) === old) setCategory(tab, x, name); });
+        data.categories = data.categories.filter(n => categoryName(n).toLowerCase() !== old.toLowerCase());
+        data.collapsed = data.collapsed.map(n => n === old ? name : n);
+      }
+      data.categories.push(name);
+      ui.categoryEdit = null; commit(); render();
+    };
+    const remove = () => {
+      if (!window.confirm('Delete this category? Its items will move to General.')) return;
+      itemsFor(tab).forEach(x => { if (itemCategory(tab, x) === old) setCategory(tab, x, GENERAL); });
+      const data = org(tab);
+      data.categories = data.categories.filter(n => categoryName(n).toLowerCase() !== old.toLowerCase());
+      data.collapsed = data.collapsed.filter(n => n !== old);
+      expandCategory(tab, GENERAL);
+      ui.categoryEdit = null; commit(); render();
+    };
+    overlay(drawer, old ? 'Manage category' : 'New category', h('div', { class: 'dck-editor' }, input,
+      h('div', { class: 'dck-actions' },
+        h('button', { type: 'button', class: 'dck-btn primary', onclick: save }, 'Save'),
+        h('button', { type: 'button', class: 'dck-btn', onclick: close }, 'Cancel'),
+        old ? h('button', { type: 'button', class: 'dck-btn danger push', onclick: remove }, 'Delete') : null)), close);
+  }
+  function orderedPrompts() {
+    const ranks = new Map(org('prompts').order.map((id, i) => [id, i]));
+    return settings.prompts.slice().sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
+  }
+  function movePrompt(id, category, target, after = false) {
+    const item = settings.prompts.find(p => p.id === id);
+    if (!item || target === id || !categoryNames('prompts').includes(category)) return;
+    const order = orderedPrompts().map(p => p.id).filter(x => x !== id);
+    const index = target == null ? -1 : order.indexOf(target);
+    if (index < 0) order.push(id); else order.splice(index + (after ? 1 : 0), 0, id);
+    setCategory('prompts', item, category);
+    org('prompts').order = order;
+    expandCategory('prompts', category);
+    commit(); render();
+  }
+  const DROP_CLASSES = ['dck-drop-before', 'dck-drop-after', 'dck-drop-append'];
+  function clearPromptDrop() {
+    if (ui.drawer) ui.drawer.querySelectorAll(DROP_CLASSES.map(c => '.' + c).join(',')).forEach(el => el.classList.remove(...DROP_CLASSES));
+  }
+  function promptDrop(node, category, target) {
+    const isAfter = e => {
+      const rect = node.getBoundingClientRect();
+      return e.clientY >= rect.top + rect.height / 2;
+    };
+    node.addEventListener('dragover', e => {
+      if (!ui.dragPrompt) return;
+      e.stopPropagation();
+      clearPromptDrop();
+      if (ui.dragPrompt === target) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      node.classList.add(target == null ? 'dck-drop-append' : isAfter(e) ? 'dck-drop-after' : 'dck-drop-before');
+    });
+    node.addEventListener('dragleave', e => {
+      if (!e.relatedTarget || !node.contains(e.relatedTarget)) node.classList.remove(...DROP_CLASSES);
+    });
+    node.addEventListener('drop', e => {
+      if (!ui.dragPrompt) return;
+      e.preventDefault(); e.stopPropagation();
+      clearPromptDrop();
+      const id = ui.dragPrompt; ui.dragPrompt = null;
+      movePrompt(id, category, target, target != null && isAfter(e));
+    });
+  }
+  function draggablePrompt(p, category, peers) {
+    const row = promptRow(p, false);
+    const handle = h('button', { type: 'button', class: 'dck-drag-handle', draggable: true,
+      'aria-label': 'Reorder ' + p.name + ' prompt', title: 'Drag to reorder or move; Alt+Up/Down to reorder',
+      ondragstart: e => { ui.dragPrompt = p.id; e.dataTransfer.setData('text/plain', p.id); e.dataTransfer.effectAllowed = 'move'; },
+      ondragend: () => { ui.dragPrompt = null; clearPromptDrop(); },
+      onkeydown: e => {
+        if (!e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+        e.preventDefault();
+        const i = peers.indexOf(p);
+        if (e.key === 'ArrowUp' && i > 0) movePrompt(p.id, category, peers[i-1].id);
+        if (e.key === 'ArrowDown' && i < peers.length - 1) movePrompt(p.id, category, peers[i+1].id, true);
+        Array.from(ui.drawer.querySelectorAll('.dck-drag-handle')).find(el => el.getAttribute('aria-label') === 'Reorder ' + p.name + ' prompt')?.focus();
+      } }, '⠿');
+    row.prepend(handle);
+    promptDrop(row, category, p.id);
+    return row;
+  }
+
   // ---------- Prompts tab ----------
   // The two prompts that ship with the Kit. Each keeps its switch, text override and schedule in its own settings keys.
   const BUILTINS = {
@@ -699,15 +1143,16 @@
       iconBtn('edit', 'Edit ' + name + ' prompt', () => { ui.editingId = b ? builtin : p.id; render(); }));
   }
 
-  function promptEditor(p, builtin) {
+  function promptEditor(p, builtin, creating = false) {
     const b = builtin ? BUILTINS[builtin] : null;
     const name = h('input', { value: b ? '' : (p.name || ''), placeholder: 'Name', 'aria-label': 'Prompt name', style: b ? 'display:none' : '' });
     const text = h('textarea', { value: b ? b.current() : p.text, placeholder: 'Prompt text', 'aria-label': 'Prompt text' });
     let sched = b ? (settings[b.sched] || 'first') : (p.schedule || 'first');
     const everyN = h('input', { type: 'number', min: 1, value: b ? (settings[b.every] || 5) : (p.everyN || 5), 'aria-label': 'Every N messages', style: sched === 'every' ? '' : 'display:none' });
     const sel = scheduleSelect(sched, (v) => { sched = v; everyN.style.display = v === 'every' ? '' : 'none'; });
+    const cat = b ? null : categorySelect('prompts', p);
     return h('div', { class: 'dck-card dck-editor' },
-      name, text, varChips(text), sel, everyN,
+      name, text, varChips(text), sel, everyN, cat,
       h('div', { class: 'dck-actions' },
         h('button', {
           type: 'button', class: 'dck-btn primary',
@@ -722,6 +1167,9 @@
               p.text = text.value;
               p.schedule = sched;
               p.everyN = n;
+              setCategory('prompts', p, cat.value);
+              expandCategory('prompts', cat.value);
+              if (creating) settings.prompts.push(p);
             }
             ui.editingId = null; commit(); render();
           },
@@ -729,27 +1177,25 @@
         h('button', { type: 'button', class: 'dck-btn', onclick: () => { ui.editingId = null; render(); } }, 'Cancel'),
         b
           ? h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { settings[b.text] = ''; ui.editingId = null; commit(); render(); } }, 'Reset to built-in')
-          : h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { settings.prompts = settings.prompts.filter((x) => x.id !== p.id); ui.editingId = null; commit(); render(); } }, 'Delete')));
+          : creating ? null : h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { settings.prompts = settings.prompts.filter((x) => x.id !== p.id); org('prompts').order = org('prompts').order.filter(id => id !== p.id); ui.editingId = null; commit(); render(); } }, 'Delete')));
   }
 
   function renderPrompts(body) {
-    body.append(group('Built-in'));
-    Object.keys(BUILTINS).forEach((id) => body.append(ui.editingId === id ? promptEditor(null, id) : promptRow(null, id)));
-    body.append(group('Yours'));
-    settings.prompts.forEach((p) => body.append(ui.editingId === p.id ? promptEditor(p, false) : promptRow(p, false)));
-    body.append(h('button', {
-      type: 'button', class: 'dck-btn dashed',
-      onclick: () => {
-        const p = { id: newId(), name: 'New prompt', text: '', enabled: true, schedule: 'first', everyN: 5 };
-        settings.prompts.push(p); ui.editingId = p.id; commit(); render();
-      },
-    }, icon('plus'), 'New prompt'));
+    body.append(categorySection('prompts', BUILTIN_SECTION, Object.keys(BUILTINS).map(id => promptRow(null, id)), { protected: true }));
+    const ordered = orderedPrompts();
+    for (const name of categoryNames('prompts')) {
+      const peers = ordered.filter(p => itemCategory('prompts', p) === name);
+      body.append(categorySection('prompts', name, peers.map(p => draggablePrompt(p, name, peers)), { protected: name === GENERAL }));
+    }
+    body.append(newButton('New prompt', () => { ui.editingId = NEW_ITEM; render(); }), categoryButton('prompts'));
   }
 
   // ---------- Memory tab ----------
   const STATUS_INFO = {
     included: { label: 'In next message', cls: 'on' },
+    eligible: { label: 'Eligible, nothing due', cls: '' },
     idle: { label: 'Not mentioned', cls: '' },
+    later: { label: 'First message only', cls: '' },
     budget: { label: 'Over budget', cls: 'warn' },
     off: { label: 'Off', cls: '' },
     paused: { label: 'Paused', cls: '' },
@@ -764,16 +1210,18 @@
   function updateMemoryStatus() {
     if (!ui.drawer || ui.tab !== 'memory') return;
     const text = memoryTexts();
-    const st = memoryStatuses(settings, memories, text);
+    const usage = memoryUsage(settings, memories, text, { sentCount: chatCount() });
     ui.drawer.querySelectorAll('.dck-status').forEach((n) => {
-      const info = STATUS_INFO[st[Number(n.getAttribute('data-mi'))]] || STATUS_INFO.idle;
+      const info = STATUS_INFO[usage.status[Number(n.getAttribute('data-mi'))]] || STATUS_INFO.idle;
       n.className = 'dck-status ' + info.cls;
       n.textContent = info.label;
     });
     const line = ui.drawer.querySelector('#dck-membudget');
     if (line) {
-      const used = memoryTokens(settings, memories, text);
-      line.textContent = settings.memoryBudget > 0 ? '~' + used + ' of ' + settings.memoryBudget + ' tokens in the next message' : '~' + used + ' tokens in the next message';
+      const of = settings.memoryBudget > 0 ? ' of ' + settings.memoryBudget : '';
+      line.textContent = usage.scheduled
+        ? '~' + usage.tokens + of + ' tokens in the next message'
+        : 'No memory goes into the next message (nothing is due). ~' + usage.eligibleTokens + of + ' tokens are eligible';
     }
   }
 
@@ -784,99 +1232,83 @@
       h('div', { class: 'dck-grow' },
         h('div', { class: 'dck-name' }, m.key, h('span', { class: 'dck-status ' + info.cls, 'data-mi': String(index) }, info.label)),
         h('div', { class: 'dck-sub clip' }, m.value),
-        h('div', { class: 'dck-sub' }, m.importance === 'always' ? 'Always included' : 'Included when mentioned')),
-      iconBtn('edit', 'Edit ' + m.key, () => { ui.editingMemory = index; render(); }));
+        h('div', { class: 'dck-sub' }, m.importance === 'always' ? 'Always included' : m.importance === 'first' ? 'Included with the first message' : 'Included when mentioned')),
+      iconBtn('edit', 'Edit ' + m.key, () => { ui.editingMemory = m.id; render(); }));
   }
 
-  function memoryEditor(m, index) {
+  function memoryEditor(m, creating = false) {
     const key = h('input', { value: m.key, placeholder: 'Key', 'aria-label': 'Key' });
     const val = h('textarea', { value: m.value, placeholder: 'Value', 'aria-label': 'Value', rows: 3 });
-    const cat = h('input', { value: String(m.category || ''), placeholder: 'Category (optional)', 'aria-label': 'Category', list: 'dck-cats' });
+    const cat = categorySelect('memory', m);
     const imp = h('select', { 'aria-label': 'When to include' },
       h('option', { value: 'always', selected: m.importance === 'always' }, 'Always'),
-      h('option', { value: 'called', selected: m.importance !== 'always' }, 'When mentioned'));
+      h('option', { value: 'first', selected: m.importance === 'first' }, 'First message'),
+      h('option', { value: 'called', selected: m.importance !== 'always' && m.importance !== 'first' }, 'When mentioned'));
     return h('div', { class: 'dck-card dck-editor active' },
       key, val, cat, imp,
       h('div', { class: 'dck-actions' },
         h('button', {
           type: 'button', class: 'dck-btn primary',
           onclick: () => {
-            if (!key.value.trim() || !val.value.trim()) { toast('A note needs a key and a value'); return; }
+            if (!key.value.trim() || !val.value.trim()) {
+              toast('A note needs a key and a value');
+              (!key.value.trim() ? key : val).focus();
+              return;
+            }
             m.key = key.value.trim();
             m.value = val.value.trim();
-            m.category = cleanCategory(cat.value, memories.filter((x) => x !== m));
+            setCategory('memory', m, cat.value);
+            expandCategory('memory', cat.value);
             m.importance = imp.value;
+            if (creating) memories.push(m);
             ui.editingMemory = null; commit(); render();
           },
         }, 'Save'),
         h('button', { type: 'button', class: 'dck-btn', onclick: () => { ui.editingMemory = null; render(); } }, 'Cancel'),
-        h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { memories.splice(index, 1); ui.editingMemory = null; commit(); render(); } }, 'Delete')));
+        creating ? null : h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { memories = memories.filter(note => note.id !== m.id); ui.editingMemory = null; commit(); render(); } }, 'Delete')));
   }
 
   function renderMemory(body) {
-    body.append(toggleCard('Use memory', 'Notes are added whenever context is inserted', settings.memoryEnabled, (v) => { settings.memoryEnabled = v; commit(); }));
-
+    body.append(toggleCard('Use memory', null, settings.memoryEnabled, (v) => { settings.memoryEnabled = v; commit(); }));
     const budget = h('input', { type: 'number', min: 0, step: 50, value: settings.memoryBudget || 0, 'aria-label': 'Memory token budget', class: 'dck-budgetin' });
     budget.addEventListener('change', () => {
       settings.memoryBudget = Math.max(0, parseInt(budget.value, 10) || 0);
       budget.value = settings.memoryBudget;
       commit();
     });
-    body.append(h('div', { class: 'dck-card' },
-      h('div', { class: 'dck-rowcard' },
-        h('div', { class: 'dck-grow' }, h('div', { class: 'dck-name' }, 'Token budget'), h('div', { class: 'dck-sub' }, 'Most memory added to one message. 0 = no limit')),
-        budget),
-      h('div', { class: 'dck-sub', id: 'dck-membudget' }, '')));
-
-    const cats = Array.from(new Set(memories.map((m) => String((m && m.category) || '').trim()).filter(Boolean)));
-    body.append(h('datalist', { id: 'dck-cats' }, cats.map((c) => h('option', { value: c }))));
-
-    if (!memories.length) body.append(group('Notes'), h('div', { class: 'dck-hint' }, 'No notes yet. Add one below.'));
-    const groups = groupMemories(memories);
-    const labelled = groups.length > 1 || (groups[0] && groups[0].category !== MEMORY_GENERAL);
-    groups.forEach((g) => {
-      body.append(group(labelled ? g.category : 'Notes'));
-      g.items.forEach((it) => body.append(ui.editingMemory === it.index ? memoryEditor(it.m, it.index) : memoryRow(it.m, it.index)));
-    });
-
-    const key = h('input', { placeholder: 'Key, e.g. my city', 'aria-label': 'New note key' });
-    const val = h('input', { placeholder: 'Value', 'aria-label': 'New note value' });
-    const cat = h('input', { placeholder: 'Category (optional)', 'aria-label': 'New note category', list: 'dck-cats' });
-    const imp = h('select', { 'aria-label': 'New note: when to include' },
-      h('option', { value: 'always' }, 'Always'),
-      h('option', { value: 'called' }, 'When mentioned'));
-    body.append(h('div', { class: 'dck-card dashed-card' },
-      h('div', { class: 'dck-two' }, key, val),
-      cat,
-      h('div', { class: 'dck-two' }, imp, h('button', {
-        type: 'button', class: 'dck-btn primary',
-        onclick: () => {
-          if (!key.value.trim() || !val.value.trim()) { toast('Add a key and a value'); return; }
-          memories.push({ key: key.value.trim(), value: val.value.trim(), importance: imp.value, category: cleanCategory(cat.value, memories), enabled: true });
-          commit(); render();
-        },
-      }, icon('plus', 14), 'Add'))));
+    const budgetRow = settingRow('Token budget', 'Maximum estimated memory tokens added to one message. 0 means no limit.', false, () => {});
+    budgetRow.lastElementChild.replaceWith(budget);
+    body.append(h('div', { class: 'dck-card' }, budgetRow, h('div', { class: 'dck-sub', id: 'dck-membudget' }, '')));
+    for (const name of categoryNames('memory')) {
+      const rows = memories.map((m, index) => ({m, index})).filter(x => itemCategory('memory', x.m) === name).map(x => memoryRow(x.m, x.index));
+      body.append(categorySection('memory', name, rows, { protected: name === GENERAL }));
+    }
+    if (!memories.length) body.append(h('div', { class: 'dck-hint' }, 'No notes yet.'));
+    body.append(newButton('New note', () => { ui.editingMemory = NEW_ITEM; render(); }), categoryButton('memory'));
     updateMemoryStatus();
   }
 
   // ---------- Snippets tab ----------
-  function snippetEditor(s) {
+  function snippetEditor(s, creating = false) {
     const name = h('input', { value: s.name, placeholder: 'name (used after the /)', 'aria-label': 'Snippet name' });
     const text = h('textarea', { value: s.text, placeholder: 'Snippet text', 'aria-label': 'Snippet text' });
+    const cat = categorySelect('snippets', s);
     return h('div', { class: 'dck-card dck-editor active' },
       h('div', { class: 'dck-slashname' }, h('span', {}, '/'), name),
-      text, varChips(text),
+      text, varChips(text), cat,
       h('div', { class: 'dck-actions' },
         h('button', {
           type: 'button', class: 'dck-btn primary',
           onclick: () => {
             const nm = cleanSnippetName(name.value);
             if (!nm) { toast('Give the snippet a name'); return; }
-            s.name = nm; s.text = text.value; ui.editingSnippetId = null; commit(); render();
+            s.name = nm; s.text = text.value; setCategory('snippets', s, cat.value); expandCategory('snippets', cat.value);
+            if (creating) settings.snippets.unshift(s);
+            ui.search = ''; ui.editingSnippetId = null; commit(); render();
           },
         }, 'Save'),
         h('button', { type: 'button', class: 'dck-btn', onclick: () => { ui.editingSnippetId = null; render(); } }, 'Cancel'),
-        h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { settings.snippets = settings.snippets.filter((x) => x.id !== s.id); ui.editingSnippetId = null; commit(); render(); } }, 'Delete')));
+        creating ? null : h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { settings.snippets = settings.snippets.filter((x) => x.id !== s.id); ui.editingSnippetId = null; commit(); render(); } }, 'Delete')));
   }
 
   function renderSnippets(body) {
@@ -889,20 +1321,19 @@
     });
     body.append(h('div', { class: 'dck-searchwrap' }, h('span', { class: 'dck-searchicon' }, icon('search')), search));
 
-    const editing = settings.snippets.find((s) => s.id === ui.editingSnippetId);
-    if (editing) body.append(snippetEditor(editing));
-
-    const list = searchSnippets(settings.snippets, ui.search).filter((s) => s.id !== ui.editingSnippetId);
-    list.forEach((s) => {
-      body.append(h('div', { class: 'dck-card dck-rowcard' },
-        h('div', { class: 'dck-grow' },
-          h('div', { class: 'dck-name' }, '/' + s.name),
-          h('div', { class: 'dck-sub clip' }, s.text.replace(/\s+/g, ' ').slice(0, 90))),
-        iconBtn('edit', 'Edit /' + s.name, () => { ui.editingSnippetId = s.id; render(); })));
-    });
-    if (!list.length && !editing) {
-      body.append(h('div', { class: 'dck-hint' }, settings.snippets.length ? 'No snippets match your search.' : 'No snippets yet. Type / in the message box to pick one once you add some.'));
+    const list = searchSnippets(settings.snippets, ui.search);
+    const searching = !!ui.search.trim();
+    for (const name of categoryNames('snippets')) {
+      const rows = list.filter(s => itemCategory('snippets', s) === name).map(s =>
+        h('div', { class: 'dck-card dck-rowcard' },
+          h('div', { class: 'dck-grow' },
+            h('div', { class: 'dck-name' }, '/' + s.name),
+            h('div', { class: 'dck-sub clip' }, s.text.replace(/\s+/g, ' ').slice(0, 90))),
+          iconBtn('edit', 'Edit /' + s.name, () => { ui.editingSnippetId = s.id; render(); })));
+      if (!searching || rows.length) body.append(categorySection('snippets', name, rows, { protected: name === GENERAL, forceOpen: searching }));
     }
+    if (searching && !list.length) body.append(h('div', { class: 'dck-hint' }, 'No snippets match your search.'));
+    body.append(newButton('New snippet', () => { ui.editingSnippetId = NEW_ITEM; render(); }), categoryButton('snippets'));
   }
 
   // ---------- Settings tab ----------
@@ -1099,24 +1530,25 @@
     importInput.addEventListener('change', async () => {
       try {
         const file = importInput.files[0];
+        if (!file) return;
         if (file.size > 5 * 1024 * 1024) throw new Error('too large');
-        const data = JSON.parse(await file.text());
-        if (!data || typeof data !== 'object') throw new Error('not a backup');
-        if (data.settings) settings = migrateSettings(data.settings);
-        if (Array.isArray(data.memories)) memories = cleanMemories(data.memories);
+        const data = validateBackup(JSON.parse(await file.text()));
+        const summary = [];
+        if (data.settings) summary.push('Settings, prompts (' + settings.prompts.length + ' → ' + data.settings.prompts.length + '), snippets (' + settings.snippets.length + ' → ' + data.settings.snippets.length + ')');
+        if (data.memories) summary.push('Memory notes (' + memories.length + ' → ' + data.memories.length + ')');
+        if (!window.confirm('Replace the following data with this backup?\n\n' + summary.join('\n') + '\n\nExport your current data first if you need a recovery copy.')) return;
+        if (data.settings) settings = data.settings;
+        if (data.memories) memories = data.memories;
         commit(); syncAll(); render(); toast('Imported');
       } catch (err) { toast('Invalid file'); }
-      importInput.value = ''; // so choosing the same file again still counts as a change
+      finally { importInput.value = ''; } // also reset after cancellation
     });
     body.append(accordion('data', 'Backup', 'Export or import your prompts, notes and snippets', (box) => {
       box.append(h('div', { class: 'dck-two' },
         h('button', {
           type: 'button', class: 'dck-btn',
           onclick: () => {
-            const blob = new Blob([JSON.stringify({ settings, memories }, null, 2)], { type: 'application/json' });
-            const a = h('a', { href: URL.createObjectURL(blob), download: 'deepseek-kit.json' });
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(a.href), 1000); // not at once: some browsers cancel the download
+            saveFile('deepseek-kit.json', JSON.stringify({ settings, memories }, null, 2), 'application/json');
           },
         }, icon('down'), 'Export'),
         h('button', { type: 'button', class: 'dck-btn', onclick: () => importInput.click() }, icon('up'), 'Import')),
@@ -1129,7 +1561,7 @@
     const el = getComposer();
     const text = el ? stripContext(el.value) : '';
     const count = chatCount();
-    const due = shouldInject(settings, count);
+    const due = shouldInject(settings, count, memories);
     return { due: due, text: buildPrefix(settings, memories, text, count, !due, ctxFor(count)) };
   }
 
@@ -1189,7 +1621,7 @@
     drawer.append(h('div', { class: 'dck-tabs', role: 'tablist', 'aria-label': 'Sections' },
       tabs.map((t) => h('button', {
         type: 'button', role: 'tab', class: 'dck-tab' + (ui.tab === t.id ? ' on' : ''), 'aria-selected': String(ui.tab === t.id),
-        onclick: () => { ui.tab = t.id; ui.editingId = null; ui.editingSnippetId = null; ui.editingMemory = null; render(); },
+        onclick: () => { ui.tab = t.id; ui.editingId = null; ui.editingSnippetId = null; ui.editingMemory = null; ui.categoryEdit = null; ui.dragPrompt = null; render(); },
       }, t.label, t.count ? h('span', { class: 'dck-badge' }, String(t.count)) : null))));
 
     const body = h('div', { class: 'dck-body', role: 'tabpanel' });
@@ -1202,13 +1634,7 @@
 
     let foot;
     if (ui.tab === 'snippets') {
-      foot = h('div', { class: 'dck-foot' }, h('button', {
-        type: 'button', class: 'dck-btn primary grow',
-        onclick: () => {
-          const s = { id: newId(), name: 'snippet' + (settings.snippets.length + 1), text: '' };
-          settings.snippets.unshift(s); ui.search = ''; ui.editingSnippetId = s.id; commit(); render();
-        },
-      }, icon('plus'), 'New snippet'));
+      foot = h('div', { class: 'dck-foot' }, h('span', { class: 'dck-faint' }, 'Type / in chat to use a snippet.'));
     } else if (ui.tab === 'settings') {
       foot = h('div', { class: 'dck-foot between' },
         h('span', { class: 'dck-faint' }, 'v' + kitVersion() + ' - your data stays on this device'),
@@ -1216,7 +1642,7 @@
           type: 'button', class: 'dck-btn danger',
           onclick: () => {
             if (!window.confirm('Reset all Kit settings, prompts, memory and snippets?')) return;
-            settings = migrateSettings({}); memories = []; ui.editingMemory = null; counts = {}; storeSet({ dck_counts: counts }); resetFab(); ui.editingId = null; ui.editingSnippetId = null; commit(); syncAll(); render();
+            settings = migrateSettings({}); memories = []; ui.editingMemory = null; resetCounts(); resetFab(); ui.editingId = null; ui.editingSnippetId = null; commit(); syncAll(); render();
           },
         }, 'Reset all'));
     } else {
@@ -1227,6 +1653,21 @@
     drawer.append(foot);
 
     if (ui.preview) renderPreview(drawer);
+    else if (ui.categoryEdit) categoryEditor(drawer);
+    else if (ui.tab === 'prompts' && ui.editingId !== null) {
+      const creating = ui.editingId === NEW_ITEM;
+      const builtin = !creating && Object.prototype.hasOwnProperty.call(BUILTINS, ui.editingId) ? ui.editingId : null;
+      const p = creating ? { id: newId(), name: '', text: '', enabled: true, schedule: 'first', everyN: 5 } : settings.prompts.find(p => p.id === ui.editingId);
+      if (p || builtin) overlay(drawer, creating ? 'New prompt' : 'Edit prompt', promptEditor(p, builtin, creating), () => { ui.editingId = null; render(); });
+    } else if (ui.tab === 'memory' && ui.editingMemory !== null) {
+      const creating = ui.editingMemory === NEW_ITEM;
+      const m = creating ? { id: newId(), key: '', value: '', importance: 'called', enabled: true } : memories.find(note => note.id === ui.editingMemory);
+      if (m) overlay(drawer, creating ? 'New note' : 'Edit note', memoryEditor(m, creating), () => { ui.editingMemory = null; render(); });
+    } else if (ui.tab === 'snippets' && ui.editingSnippetId !== null) {
+      const creating = ui.editingSnippetId === NEW_ITEM;
+      const item = creating ? { id: newId(), name: '', text: '' } : settings.snippets.find(x => x.id === ui.editingSnippetId);
+      if (item) overlay(drawer, creating ? 'New snippet' : 'Edit snippet', snippetEditor(item, creating), () => { ui.editingSnippetId = null; render(); });
+    }
     refreshAll(true);
   }
 
@@ -1478,7 +1919,7 @@
 
   // What the site's Copy button looks like right now (its markup without the text). Ours are copies of it, so when it
   // changes (e.g. it is dimmed while a reply streams, then switches to normal) the copies are rebuilt to match.
-  function look(btn) { return btn.outerHTML.replace(/>[^<]*</g, '><'); }
+  const look = SITE.buttonAppearance;
 
   // Swaps the site's icon in our copy of the button for our own, at the same size, so the row stays evenly spaced.
   function setHeaderIcon(btn, name, src) {
@@ -1554,10 +1995,10 @@
   // Sets every block's folded state from one rule: a manual choice if there is one, otherwise the collapse settings,
   // and never folded while the person could not open it again. Because the state is computed, not remembered, turning a
   // setting (or Code block tools) off releases the blocks it folded and turning it back on folds them again.
-  function applyCollapse() {
+  function applyCollapse(pres = SITE.codeBlocks()) {
     const on = collapseOn();
     const limit = collapseLimit();
-    SITE.codeBlocks().forEach((pre) => {
+    pres.forEach((pre) => {
       let want = false;
       if (collapse.manual.has(pre)) want = collapse.manual.get(pre);
       else if (on) want = lineCount(pre) > limit;
@@ -1567,16 +2008,26 @@
   }
 
   // The one pass over the page's code blocks: collapse state first, so the buttons then say the right thing.
-  function syncAll() {
-    applyCollapse();
-    SITE.codeBlocks().forEach((pre) => {
+  function syncAll(pres = SITE.codeBlocks()) {
+    pres = pres.filter(pre => pre.isConnected);
+    applyCollapse(pres);
+    pres.forEach((pre) => {
       syncLines(pre);
       syncPreview(pre);
       if (settings.codeTools === false) removeHeaderButtons(pre); else syncHeader(pre);
     });
   }
 
-  const scheduleCodeScan = SITE.oncePerFrame(syncAll);
+  function batchBlocks(fn) {
+    const pending = new Set();
+    const flush = SITE.oncePerFrame(() => {
+      const pres = [...pending].filter(pre => pre.isConnected);
+      pending.clear();
+      fn(pres);
+    });
+    return (pres) => { pres.forEach(pre => pending.add(pre)); flush(); };
+  }
+  const scheduleCodeScan = batchBlocks(syncAll);
 
   // ---------- Visuals: charts and widgets drawn inline from ```chart and ```viz code blocks ----------
   // The model is asked (see the built-in Visuals prompt) to put a chart spec or a small HTML widget in a code block
@@ -1713,27 +2164,6 @@
   // ----- question forms (```ask blocks): answers go into the message box, or are sent straight away if you chose that
   function askLabel() { return settings.askAutoSend ? 'Send answers' : 'Add to message'; }
 
-  // Presses Enter in the message box like you would, so the Kit's own Enter handling (count, due context) applies.
-  // If the site did not take it, the send button is pressed once. done('sent' | 'review' | 'failed').
-  function sendNow(el, done) {
-    const enterHandled = pressEnter(el, false);
-    const t0 = Date.now();
-    let clicked = false;
-    const tick = () => {
-      if (!el.isConnected || !el.value.trim()) { done('sent'); return; }
-      if (alreadyHasContext(el.value)) { done('review'); return; } // the Kit added due context first: you review it, then send
-      const deadline = clicked ? SEND_WAIT * 2 : (enterHandled ? SEND_ACK_WAIT : SEND_WAIT);
-      if (Date.now() - t0 >= deadline) {
-        if (clicked) { done('failed'); return; }
-        if (enterHandled) { done('unconfirmed'); return; }
-        if (!clickSend(el)) { done('failed'); return; }
-        clicked = true;
-      }
-      setTimeout(tick, 100);
-    };
-    setTimeout(tick, 100);
-  }
-
   // Question cards whose answers were sent, remembered by their question text for as long as the page is open, so a
   // card the site redraws comes back read-only with the answers still shown. Nothing is stored.
   const askSent = new Map();
@@ -1778,9 +2208,11 @@
     }
     st.ask.lock(true);
     st.ask.note('Sending...');
-    sendNow(el, (result) => {
+    // Enter goes through the Kit's own handler (count, due context); a 'review' means it put that context in the box.
+    sendWithConfirmation(el, { reviewOnContext: true }).then((result) => {
       if (result === 'sent') { askMarkSent(st.text, st.ask.answers()); logEvent('Answers sent'); }
       else if (result === 'review') { st.ask.lock(false); st.ask.note('Context added - review it, then press Enter to send'); askWatch(st); }
+      else if (result === 'cancelled') { st.ask.lock(false); st.ask.note('Not sent: the message or the chat changed - your answers are in the message box'); logEvent('Answers not sent: draft or chat changed'); }
       else if (result === 'unconfirmed') {
         st.ask.lock(false);
         st.ask.note('Enter was accepted but the send was not confirmed - check the chat before trying again');
@@ -1839,7 +2271,7 @@
     st.box.removeAttribute('data-dck-vis-open');
   }
 
-  function syncVisuals() {
+  function syncVisuals(pres = null) {
     const on = visOn();
     const dark = pageIsDark();
     const flipped = dark !== vis.dark;
@@ -1847,7 +2279,8 @@
     if (!on) { vis.list.forEach(dropVisCard); vis.list = []; return; }
     vis.list = vis.list.filter((st) => { if (st.pre.isConnected && st.box.isConnected) return true; st.card.remove(); return false; });
     const now = Date.now();
-    SITE.codeBlocks().forEach((pre) => {
+    const scan = flipped || pres === null ? SITE.codeBlocks() : pres;
+    scan.filter(pre => pre.isConnected).forEach((pre) => {
       let kind = VIS_LANGS[SITE.blockLang(pre)];
       if (kind && !kindOn(kind)) kind = null;
       let st = vis.list.find((x) => x.pre === pre);
@@ -1863,7 +2296,7 @@
       if (busy) showVisPlaceholder(st); else renderVisCard(st);
     });
   }
-  const scheduleVisScan = SITE.oncePerFrame(syncVisuals);
+  const scheduleVisScan = batchBlocks(syncVisuals);
 
   window.addEventListener('message', (e) => {
     const d = e.data;
@@ -1953,12 +2386,13 @@
   }
 
   function mount() {
-    applyFold(); // first thing, so reasoning blocks are folded before the page measures them
+    applyFold(); // apply as soon as the extension mounts (document_idle)
     if (document.getElementById('dck-fab')) return;
     const drawer = h('div', { id: 'dck-drawer' });
     ui.drawer = drawer;
     const fab = h('button', { id: 'dck-fab', type: 'button', title: 'Open Kit (drag to move)', onclick: () => {
       if (fabDrag.moved) { fabDrag.moved = false; return; }
+      if (drawer.querySelector('.dck-item-overlay')) { drawer.classList.toggle('open'); return; }
       ui.preview = null; render(); drawer.classList.toggle('open');
     } }, 'Kit');
     document.body.append(fab, drawer);

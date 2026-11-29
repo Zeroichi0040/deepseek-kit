@@ -6,6 +6,7 @@ const assert = require('assert');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'ask.js'), 'utf8');
 const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+dom.window.eval(fs.readFileSync(path.join(__dirname, '..', 'lib.js'), 'utf8'));
 dom.window.eval(src);
 const A = dom.window.DCK_ASK;
 const doc = dom.window.document;
@@ -34,6 +35,7 @@ const Q = (extra) => ({ question: 'What kind of application?', options: ['Web ap
   assert.strictEqual(d.map((o) => o.label).join('|'), 'Login|Dashboard|Search|7');
   assert.strictEqual(d[0].description, 'email and password');
   assert.strictEqual(parse({ questions: [{ text: 'Alt key?', choices: ['a', 'b'] }] }).spec.questions[0].text, 'Alt key?', 'alternative key names');
+  assert.strictEqual(parse('{"question":"Keep ,} and ,] intact", "type":"text",}').spec.questions[0].text, 'Keep ,} and ,] intact', 'shared JSON parser preserves quoted punctuation');
   ok('parsing is tolerant: fences, commas, bare object or list, type aliases, option shapes');
 }
 // ---- rejections and limits

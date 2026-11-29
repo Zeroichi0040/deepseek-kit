@@ -23,15 +23,8 @@
   function parseChartSpec(text) {
     let raw = String(text == null ? '' : text).trim();
     if (raw.length > MAX_CHART_CHARS) return { ok: false, error: 'The chart is too large (over ' + (MAX_CHART_CHARS / 1024) + ' KB)' };
-    raw = raw.replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').trim();
-    let obj = null;
-    const attempts = [raw, raw.replace(/,\s*([}\]])/g, '$1')];
-    const a = raw.indexOf('{');
-    const b = raw.lastIndexOf('}');
-    if (a >= 0 && b > a) attempts.push(raw.slice(a, b + 1).replace(/,\s*([}\]])/g, '$1'));
-    for (let i = 0; i < attempts.length && obj === null; i++) {
-      try { obj = JSON.parse(attempts[i]); } catch (e) { obj = null; }
-    }
+    const { looseJson } = typeof module !== 'undefined' && module.exports ? require('./lib.js') : globalThis.DCK_LIB;
+    const obj = looseJson(raw, true);
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, error: 'The chart is not valid JSON' };
     const type = String(obj.type || 'bar').toLowerCase();
     if (CHART_TYPES.indexOf(type) < 0) return { ok: false, error: 'Unknown chart type "' + type + '" (use ' + CHART_TYPES.join(', ') + ')' };
@@ -283,7 +276,7 @@
       if (n <= 40) ptsArr.forEach((p) => { if (p) g.appendChild(svgEl(doc, 'circle', { cx: f1(p[0]), cy: f1(p[1]), r: 3.5, fill: color(si), class: 'dck-pt' })); });
     });
     for (let i = 0; i < n; i++) {
-      const x0 = n === 1 ? left : xMid(i) - (n === 1 ? pw : pw / (n - 1)) / 2;
+      const x0 = n === 1 ? left : xMid(i) - pw / (n - 1) / 2;
       const w0 = n === 1 ? pw : pw / (n - 1);
       g.appendChild(svgEl(doc, 'rect', { x: f1(Math.max(left, x0)), y: top, width: f1(Math.min(w0, left + pw - Math.max(left, x0))), height: ph, fill: 'transparent', class: 'dck-hit', 'data-tip': tipOf(i) }));
     }
@@ -425,14 +418,14 @@
 
   // The srcdoc for a widget iframe: restricted resource loading, the Kit styles, an error and height reporter.
   // `theme` is { dark, text, muted, border, surface, accent }.
+  // The model's code is never inspected: it always goes into <body> of a fixed wrapper, so the CSP <meta> is the first
+  // thing the parser sees and no text in the code (an "<html>" in a comment or a string, say) can move or swallow it.
+  // The HTML parser ignores stray <html>, <head> and doctype tokens in a body and merges their attributes, so a widget
+  // that ships a full document still works.
   function buildWidgetDocument(code, theme, id) {
     const body = String(code == null ? '' : code).trim();
     const head = '<meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="' + CSP + '"><meta name="viewport" content="width=device-width,initial-scale=1">' +
       '<style>' + widgetCss(theme) + '</style>' + widgetScripts(id);
-    if (/<html[\s>]/i.test(body)) {
-      if (/<head[\s>]/i.test(body)) return body.replace(/<head[^>]*>/i, (m) => m + head);
-      return body.replace(/<html[^>]*>/i, (m) => m + '<head>' + head + '</head>');
-    }
     return '<!DOCTYPE html><html><head>' + head + '</head><body>' + body + '</body></html>';
   }
 

@@ -92,17 +92,36 @@
   const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
   function newId() {
-    return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    return typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
   }
 
   // Normalizes stored settings. Older versions had a single "systemPrompt" plus a multi-prompt switch;
   // now there is just a list, so a leftover single prompt becomes the first list entry.
   // Lists that came from storage or a hand-edited backup: keep only real objects and coerce the fields we read.
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  // Keep valid identities, including those referenced by drawer order. Repair missing, duplicate
+  // and reserved identities deterministically so older data has the same IDs in every tab.
+  const BUILTIN_PROMPT_IDS = new Set(['default', 'ask', 'visuals']);
+  function identifiedRows(list, kind, reserved = new Set()) {
+    const rows = (Array.isArray(list) ? list : []).filter(isObj);
+    const idOf = row => kind === 'memory'
+      ? (typeof row.id === 'string' && row.id.trim() ? row.id : '')
+      : (row.id && String(row.id).trim() ? String(row.id) : '');
+    const existing = new Set(rows.map(idOf).filter(Boolean));
+    const seen = new Set(reserved);
+    return rows.map((row, index) => {
+      let id = idOf(row);
+      if (!id || seen.has(id)) {
+        id = 'legacy-' + kind + '-' + index;
+        while (existing.has(id) || seen.has(id)) id += '-';
+      }
+      seen.add(id);
+      return { ...row, id };
+    });
+  }
   function cleanPrompts(list) {
-    return (Array.isArray(list) ? list : []).filter(isObj).map((p) => ({
+    return identifiedRows(list, 'prompt', BUILTIN_PROMPT_IDS).map((p) => ({
       ...p,
-      id: p.id ? String(p.id) : newId(),
       name: String(p.name == null ? '' : p.name),
       text: String(p.text == null ? '' : p.text),
       enabled: p.enabled === undefined ? true : !!p.enabled,
@@ -111,22 +130,71 @@
     }));
   }
   function cleanSnippets(list) {
-    return (Array.isArray(list) ? list : []).filter(isObj).map((x) => ({
+    return identifiedRows(list, 'snippet').map((x) => ({
       ...x,
-      id: x.id ? String(x.id) : newId(),
       name: String(x.name == null ? '' : x.name),
       text: String(x.text == null ? '' : x.text),
     }));
   }
   function cleanMemories(list) {
-    return (Array.isArray(list) ? list : []).filter(isObj).map((m) => ({
+    return identifiedRows(list, 'memory').map((m) => ({
       ...m,
       key: String(m.key == null ? '' : m.key),
       value: String(m.value == null ? '' : m.value),
-      importance: m.importance === 'always' ? 'always' : 'called',
+      importance: m.importance === 'always' || m.importance === 'first' ? m.importance : 'called',
       category: String(m.category == null ? '' : m.category),
       enabled: m.enabled !== false,
     }));
+  }
+
+  // Validate all supplied data before migration or modification of state.
+  // Legacy partial backups are accepted; omitted top-level sections remain untouched.
+  function validateBackup(data) {
+    const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    const fail = () => { throw new Error('Invalid backup'); };
+    if (!isObj(data) || (!has(data, 'settings') && !has(data, 'memories'))) fail();
+    const out = {};
+    const records = (list, fields) => Array.isArray(list) && list.every(row => isObj(row) &&
+      fields.every(k => typeof row[k] === 'string') &&
+      (!has(row, 'enabled') || typeof row.enabled === 'boolean') &&
+      (!has(row, 'category') || typeof row.category === 'string') &&
+      (!has(row, 'id') || typeof row.id === 'string'));
+    if (has(data, 'settings')) {
+      const s = data.settings;
+      if (!isObj(s) || !Object.keys(s).some(k => has(DEFAULTS, k) || hasLegacyKeys({ [k]: true }) || k === 'drawerOrganization')) fail();
+      for (const [k, type] of Object.entries({ systemPrompt: 'string', mode: 'string', everyN: 'number', multiPrompt: 'boolean', askEnabled: 'boolean', starterSeeded: 'boolean', chipsInline: 'boolean' })) {
+        if (has(s, k) && typeof s[k] !== type) fail();
+      }
+      for (const k of Object.keys(DEFAULTS)) {
+        if (!has(s, k)) continue;
+        const v = s[k], expected = DEFAULTS[k];
+        if (Array.isArray(expected)) {
+          if (!records(v, ['name', 'text'])) fail();
+          if (k === 'prompts' && v.some(row => (has(row, 'schedule') && !['first','always','every'].includes(row.schedule)) ||
+            (has(row, 'everyN') && (!Number.isInteger(row.everyN) || row.everyN < 1)))) fail();
+        } else if (typeof v !== typeof expected || (typeof v === 'number' && !Number.isFinite(v))) fail();
+      }
+      if (has(s, 'drawerOrganization') && (!isObj(s.drawerOrganization) || Object.values(s.drawerOrganization).some(entry =>
+        !isObj(entry) || Object.values(entry).some(value => !Array.isArray(value) || value.some(x => typeof x !== 'string'))))) fail();
+      out.settings = migrateSettings(s);
+    }
+    if (has(data, 'memories')) {
+      if (!records(data.memories, ['key','value']) || data.memories.some(m => has(m, 'importance') && !['always','first','called'].includes(m.importance))) fail();
+      out.memories = cleanMemories(data.memories);
+    }
+    return out;
+  }
+
+  // Drawer-only metadata: never used by context generation or snippet matching.
+  function cleanDrawerOrganization(raw) {
+    const src = isObj(raw) ? raw : {};
+    const out = {};
+    for (const tab of ['prompts', 'memory', 'snippets']) {
+      const entry = isObj(src[tab]) ? src[tab] : {};
+      const strings = (v) => Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x.trim()))] : [];
+      out[tab] = { categories: strings(entry.categories), collapsed: strings(entry.collapsed), order: strings(entry.order) };
+    }
+    return out;
   }
 
   function migrateSettings(raw) {
@@ -153,18 +221,22 @@
     delete s.askEnabled; // question forms are always drawn now; the built-in Questions prompt is the only switch
     s.prompts = cleanPrompts(s.prompts);
     s.snippets = cleanSnippets(s.snippets);
+    s.drawerOrganization = cleanDrawerOrganization(s.drawerOrganization);
     return s;
   }
 
   function hasLegacyKeys(raw) {
-    return !!raw && ('systemPrompt' in raw || 'multiPrompt' in raw || 'mode' in raw || 'everyN' in raw || 'askEnabled' in raw);
+    return isObj(raw) && ['systemPrompt', 'multiPrompt', 'mode', 'everyN', 'askEnabled', 'starterSeeded', 'chipsInline'].some(k => Object.prototype.hasOwnProperty.call(raw, k));
   }
 
+  // Words are runs of letters, digits and combining marks in any script. (The old class, \u00c0-\uffff, also held
+  // curly quotes, dashes and the ellipsis, so "\u201cPython\u201d" was one word and never matched the key "python".)
+  const NOT_WORD = /[^\p{L}\p{N}\p{M}]+/u;
   function tokens(s) {
     return new Set(
       String(s || '')
         .toLowerCase()
-        .split(/[^a-z0-9\u00c0-\uffff]+/)
+        .split(NOT_WORD)
         .filter((t) => t.length > 2)
     );
   }
@@ -179,7 +251,7 @@
     if (CJK.test(k)) return text.indexOf(k) !== -1;
     if (k.length >= 2 && k.length <= 3) {
       const esc = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp('(^|[^a-z0-9])' + esc + '($|[^a-z0-9])').test(text);
+      return new RegExp('(^|[^\\p{L}\\p{N}\\p{M}])' + esc + '($|[^\\p{L}\\p{N}\\p{M}])', 'u').test(text);
     }
     return false;
   }
@@ -197,22 +269,41 @@
   }
 
   // Decides, for every note, whether it goes into the next message and why not otherwise.
-  // status: 'off' (switched off), 'idle' ("when mentioned" and it was not), 'budget' (would not fit), 'included'.
-  // "Always" notes are considered before "when mentioned" ones, each in list order; a note that does not fit the
-  // token budget is skipped and smaller ones after it may still fit.
-  function memoryPlan(memories, userText, budget) {
+  // status: 'off' (switched off), 'idle' ("when mentioned" and it was not), 'later' ("first message" note after the
+  // first message), 'budget' (would not fit), 'included'.
+  // opts = { sentCount, force }: "first message" notes are only eligible when no message has been sent in this chat yet
+  // (sentCount 0) or when forced (the "Insert now" button). Without opts they are never eligible.
+  // Priority under a token budget, in three tiers: due "first message" notes, then "always" notes, then "when
+  // mentioned" ones. A first-message note has a single automatic chance to go out, an always note has one on every
+  // message. List order is kept inside each tier; a note that does not fit the budget is skipped and smaller ones after
+  // it may still fit.
+  // Eligible is not the same as sent: this plan says which notes would go into a context insertion. Whether one is
+  // scheduled for the next message at all is a separate question; see memoryUsage.
+  function firstNoteDue(opts) {
+    return !!opts && (!!opts.force || opts.sentCount === 0);
+  }
+
+  function memoryPlan(memories, userText, budget, opts) {
     const list = memories || [];
     const text = String(userText || '').toLowerCase();
     const msg = tokens(text);
+    const firstDue = firstNoteDue(opts);
     const plan = list.map(() => 'idle');
     const cands = [];
+    const rank = (m) => (m.importance === 'first' ? 0 : m.importance === 'always' ? 1 : 2);
     list.forEach((m, i) => {
       if (!m || !m.key || m.enabled === false) { plan[i] = 'off'; return; }
-      let match = m.importance === 'always';
-      if (!match) match = keyMatches(m.key, text, msg);
+      let match;
+      if (m.importance === 'first') {
+        match = firstDue;
+        if (!match) plan[i] = 'later';
+      } else {
+        match = m.importance === 'always';
+        if (!match) match = keyMatches(m.key, text, msg);
+      }
       if (match) cands.push(i);
     });
-    cands.sort((a, b) => (list[a].importance === 'always' ? 0 : 1) - (list[b].importance === 'always' ? 0 : 1) || a - b);
+    cands.sort((a, b) => rank(list[a]) - rank(list[b]) || a - b);
     const limit = Number(budget) > 0 ? Number(budget) : Infinity;
     const header = estimateTokens(MEMORY_HEADER);
     let used = 0;
@@ -225,19 +316,45 @@
   }
 
   // The notes that go into the next message, in list order.
-  function selectMemories(memories, userText, budget) {
-    const plan = memoryPlan(memories, userText, budget).status;
+  function selectMemories(memories, userText, budget, opts) {
+    const plan = memoryPlan(memories, userText, budget, opts).status;
     return (memories || []).filter((m, i) => plan[i] === 'included');
   }
 
-  // Per-note status for the Memory tab. When memory as a whole is switched off every note shows 'paused'.
-  function memoryStatuses(settings, memories, userText) {
-    const plan = memoryPlan(memories, userText, settings.memoryBudget).status;
-    return settings.memoryEnabled ? plan : plan.map((st) => (st === 'off' ? 'off' : 'paused'));
+  // What the Memory tab shows for the next message.
+  // status per note: the memoryPlan statuses, except that 'included' becomes 'eligible' while no context insertion is
+  // scheduled (the note would go out with one, but nothing is due), and every note shows 'paused' (switched-off notes
+  // stay 'off') while memory, or the Kit as a whole, is switched off.
+  // tokens: what the next message will really carry. eligibleTokens: what the eligible notes would add to an insertion.
+  // They differ only while nothing is scheduled. `scheduled` says whether an insertion is due.
+  // opts = { sentCount, force } as for memoryPlan. Without a sentCount the schedule is not consulted and an insertion
+  // counts as scheduled; with force (Insert now) it always is.
+  function memoryUsage(settings, memories, userText, opts) {
+    const plan = memoryPlan(memories, userText, settings.memoryBudget, opts);
+    const live = !!settings.memoryEnabled && settings.enabled !== false;
+    const scheduled = !opts || !!opts.force || typeof opts.sentCount !== 'number' || shouldInject(settings, opts.sentCount, memories);
+    return {
+      status: plan.status.map((st) => (!live ? (st === 'off' ? 'off' : 'paused') : st === 'included' && !scheduled ? 'eligible' : st)),
+      scheduled: scheduled,
+      tokens: live && scheduled ? plan.tokens : 0,
+      eligibleTokens: live ? plan.tokens : 0,
+    };
   }
 
-  function memoryTokens(settings, memories, userText) {
-    return settings.memoryEnabled ? memoryPlan(memories, userText, settings.memoryBudget).tokens : 0;
+  // Per-note status for the Memory tab (see memoryUsage).
+  function memoryStatuses(settings, memories, userText, opts) {
+    return memoryUsage(settings, memories, userText, opts).status;
+  }
+
+  // Tokens of memory the next message will really carry (see memoryUsage).
+  function memoryTokens(settings, memories, userText, opts) {
+    return memoryUsage(settings, memories, userText, opts).tokens;
+  }
+
+  // True when a "first message" note (enabled, with a key and a value) is waiting for the first message of a chat.
+  function firstNoteWaiting(settings, memories, sentCount) {
+    if (!settings.memoryEnabled || sentCount !== 0) return false;
+    return (memories || []).some((m) => m && m.importance === 'first' && m.enabled !== false && String(m.key || '').trim() && String(m.value || '').trim());
   }
 
   // Groups notes by category: General first, then alphabetical. Items keep their index in the full list.
@@ -323,9 +440,12 @@
     return list;
   }
 
-  function shouldInject(settings, sentCount) {
+  // `memories` is optional: when given, a "first message" note also makes the first message of a chat due, even when
+  // no prompt is.
+  function shouldInject(settings, sentCount, memories) {
     if (!settings.enabled) return false;
-    return promptEntries(settings).some((e) => e.enabled && (e.text || '').trim() && scheduleDue(e.schedule, e.everyN, sentCount));
+    if (promptEntries(settings).some((e) => e.enabled && (e.text || '').trim() && scheduleDue(e.schedule, e.everyN, sentCount))) return true;
+    return firstNoteWaiting(settings, memories, sentCount);
   }
 
   // Prompts that go out with this message. `force` ignores schedules (the "Insert now" button).
@@ -338,7 +458,7 @@
   function buildPrefix(settings, memories, userText, sentCount, force, ctx) {
     const parts = activePrompts(settings, sentCount || 0, !!force).map((p) => 'Instructions (' + p.name + '):\n' + p.text);
     if (settings.memoryEnabled) {
-      const sel = selectMemories(memories, userText, settings.memoryBudget);
+      const sel = selectMemories(memories, userText, settings.memoryBudget, { sentCount: sentCount || 0, force: !!force });
       if (sel.length) {
         parts.push(MEMORY_HEADER + sel.map(memoryLine).join('\n'));
       }
@@ -356,12 +476,12 @@
   function summarize(settings, memories, userText, sentCount) {
     const none = { names: [], memories: 0, skipped: 0, tokens: 0 };
     if (!settings.enabled) return Object.assign({ state: 'off' }, none);
-    if (!shouldInject(settings, sentCount)) return Object.assign({ state: 'idle' }, none);
+    if (!shouldInject(settings, sentCount, memories)) return Object.assign({ state: 'idle' }, none);
     const names = activePrompts(settings, sentCount, false).map((p) => p.name);
     let included = 0;
     let skipped = 0;
     if (settings.memoryEnabled) {
-      memoryPlan(memories, userText, settings.memoryBudget).status.forEach((st) => {
+      memoryPlan(memories, userText, settings.memoryBudget, { sentCount: sentCount }).status.forEach((st) => {
         if (st === 'included') included++;
         else if (st === 'budget') skipped++;
       });
@@ -389,7 +509,8 @@
 
   // Removes the inserted block (used to hide it in the chat view when "show inserted context" is off).
   function stripContext(text) {
-    return String(text || '').replace(/\[DeepSeek Kit\][\s\S]*?\[End of Instructions\]\s*/, '');
+    const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return String(text || '').replace(new RegExp(escape(MARKER_START) + '[\\s\\S]*?' + escape(MARKER_END) + '\\s*'), '');
   }
 
   // "/foo" (and nothing else) in the message box opens the snippet picker.
@@ -424,7 +545,7 @@
   }
 
   function cleanSnippetName(s) {
-    return String(s || '').trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9_\-\u00c0-\uffff]/g, '');
+    return String(s || '').trim().toLowerCase().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}\p{M}_-]/gu, '');
   }
 
   function filterSnippets(snippets, query, limit) {
@@ -633,6 +754,31 @@
     return isExistingChatPath(path) ? 1 : 0;
   }
 
+  // Adds this tab's not-yet-saved increments to the stored counters. Increments, never absolute values: two tabs that
+  // both sent a message in the same chat each add 1, so neither is lost. A chat that gets an increment moves to the end
+  // (the most recently used), non-counts in the stored copy are dropped.
+  // startOf(path) is where a chat with no stored count begins (default 0).
+  function addCounts(stored, adds, startOf) {
+    const out = {};
+    const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    if (isObj(stored)) {
+      Object.keys(stored).forEach((k) => {
+        const n = Number(stored[k]);
+        if (Number.isFinite(n) && n >= 0) out[k] = Math.floor(n);
+      });
+    }
+    if (isObj(adds)) {
+      Object.keys(adds).forEach((k) => {
+        const n = Math.floor(Number(adds[k]));
+        if (!Number.isFinite(n) || n <= 0) return;
+        const v = (has(out, k) ? out[k] : typeof startOf === 'function' ? Number(startOf(k)) || 0 : 0) + n;
+        delete out[k];
+        out[k] = v;
+      });
+    }
+    return out;
+  }
+
   // Keeps only the most recently updated chats so the stored counters cannot grow without limit.
   function pruneCounts(counts, max) {
     const keys = Object.keys(counts || {});
@@ -655,13 +801,43 @@
     return Math.max(0, Math.floor((Number(ms) || 0) / 1000)) + 's';
   }
 
+  // Tolerate fences, prose and trailing commas without changing quoted strings.
+  function looseJson(text, objectOnly = false) {
+    const raw = String(text == null ? '' : text).trim().replace(/^\x60\x60\x60[a-z]*\s*/i, '').replace(/\x60\x60\x60\s*$/, '').trim();
+    const tidy = (s) => {
+      let out = '', quoted = false, escaped = false;
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (quoted) {
+          out += c;
+          if (escaped) escaped = false;
+          else if (c === '\\') escaped = true;
+          else if (c === '"') quoted = false;
+        } else if (c === '"') { quoted = true; out += c; }
+        else if (c !== ',' || !/^\s*[}\]]/.test(s.slice(i + 1))) out += c;
+      }
+      return out;
+    };
+    const parse = (s) => { try { return { value: JSON.parse(s) }; } catch (_) { return null; } };
+    let result = parse(raw) || parse(tidy(raw));
+    if (result) return result.value;
+    const starts = (objectOnly ? ['{'] : ['{', '[']).map(c => raw.indexOf(c)).filter(i => i >= 0);
+    const end = objectOnly ? raw.lastIndexOf('}') : Math.max(raw.lastIndexOf('}'), raw.lastIndexOf(']'));
+    if (starts.length && end > Math.min(...starts)) {
+      const candidate = raw.slice(Math.min(...starts), end + 1);
+      result = parse(candidate) || parse(tidy(candidate));
+      if (result) return result.value;
+    }
+    return undefined;
+  }
+
   const core = {
-    formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, tokens, selectMemories,
+    looseJson, formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, validateBackup, tokens, selectMemories,
     scheduleDue, applyVariables, promptEntries, shouldInject, activePrompts, buildPrefix, estimateTokens, summarize,
     describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList, cleanSnippetName, filterSnippets,
     searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,
     LANG_EXT, normalizeLang, langFromClass, extFor, sniffLang, previewKind, detectBlock, suggestFilename, uniqueName, crc32, makeZip,
-    MEMORY_GENERAL, memoryLine, memoryCategory, memoryPlan, memoryStatuses, memoryTokens, groupMemories, cleanCategory, isExistingChatPath, resolveCount, pruneCounts, MARKER_START, MARKER_END,
+    MEMORY_GENERAL, memoryLine, memoryCategory, memoryPlan, memoryUsage, memoryStatuses, memoryTokens, firstNoteWaiting, groupMemories, cleanCategory, isExistingChatPath, resolveCount, addCounts, pruneCounts, MARKER_START, MARKER_END,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = core;
   else root.DCK_LIB = core;

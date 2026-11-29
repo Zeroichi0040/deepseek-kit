@@ -10,23 +10,7 @@
   const MAX_PAGE_OPTIONS = 1000;
   const clean = (v) => typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
 
-  // Model output often has a fence around the JSON, trailing commas or a sentence before it.
-  function looseJson(text) {
-    let t = String(text || '').trim();
-    t = t.replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').trim();
-    const attempt = (s) => { try { return { v: JSON.parse(s) }; } catch (e) { return null; } };
-    const tidy = (s) => s.replace(/,\s*([}\]])/g, '$1');
-    let r = attempt(t) || attempt(tidy(t));
-    if (r) return r.v;
-    const a = Math.min(...['{', '['].map((c) => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));
-    const b = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));
-    if (a !== Infinity && b > a) {
-      const s = t.slice(a, b + 1);
-      r = attempt(s) || attempt(tidy(s));
-      if (r) return r.v;
-    }
-    return undefined;
-  }
+  const { looseJson } = typeof module !== 'undefined' && module.exports ? require('./lib.js') : globalThis.DCK_LIB;
 
   function parseOption(o) {
     if (o == null) return null;
