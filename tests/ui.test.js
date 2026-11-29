@@ -719,6 +719,48 @@ async function boot(stored, memories) {
     console.log('ok  settings wording and README version');
   }
 
+  // Backup import through the actual drawer handler, with a simulated file picker.
+  {
+    const original = { enabled: true, prompts: [{ id: 'p', name: 'Original', text: 'keep' }], snippets: [{ id: 's', name: 'original', text: 'keep' }] };
+    const a = await boot(original, [{ id: 'm', key: 'original', value: 'keep' }]);
+    a.doc.getElementById('dck-fab').click();
+    a.tab('Settings').click();
+    Array.from(a.drawer.querySelectorAll('.dck-acchead')).find(b => b.textContent.includes('Backup')).click();
+    let confirmations = 0;
+    let approve = false;
+    a.w.confirm = () => { confirmations++; return approve; };
+    const select = async (data) => {
+      const input = a.drawer.querySelector('input[aria-label="Import file"]');
+      assert.ok(input, 'import input exists');
+      const json = JSON.stringify(data);
+      Object.defineProperty(input, 'files', { configurable: true, value: [{ size: json.length, text: async () => json }] });
+      // JSDOM does not implement File.text or a real chooser; emulate its selected filename.
+      Object.defineProperty(input, 'value', { configurable: true, writable: true, value: 'fake-backup.json' });
+      input.dispatchEvent(new a.w.Event('change', { bubbles: true }));
+      await sleep(50);
+      assert.equal(input.value, '', 'file input reset even on cancellation/error');
+    };
+    const backup = { memories: [{ key: 'replacement', value: 'new' }] };
+    await select({ settings: { enabled: 'invalid' }, memories: [] });
+    assert.equal(confirmations, 0, 'invalid backup never prompts');
+    assert.ok(!a.saved.dck_settings, 'invalid backup never writes');
+    await select(backup);
+    assert.equal(confirmations, 1, 'valid backup prompts');
+    assert.ok(!a.saved.dck_settings, 'cancelled backup never writes');
+    approve = true;
+    await select(backup); // same selection after cancellation
+    assert.equal(confirmations, 2);
+    assert.equal(a.saved.dck_memories[0].key, 'replacement');
+    assert.equal(a.saved.dck_settings.prompts[0].text, 'keep');
+    assert.equal(a.saved.dck_settings.snippets[0].text, 'keep');
+    assert.equal(a.saved.dck_settings.enabled, true);
+    await select({ settings: { enabled: false, prompts: [{ name: 'New', text: 'new' }] } });
+    assert.equal(a.saved.dck_settings.enabled, false);
+    assert.equal(a.saved.dck_settings.prompts[0].text, 'new');
+    assert.equal(a.saved.dck_memories[0].key, 'replacement', 'settings-only import preserves memory');
+    console.log('ok  backup validation, cancellation, retry, and section replacement');
+  }
+
   console.log('\nall smoke tests passed');
   process.exit(0);
 })().catch((e) => { console.error('FAIL:', e.stack || e.message); process.exit(1); });
