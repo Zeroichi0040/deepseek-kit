@@ -667,8 +667,8 @@ async function askForms() {
   await p.waitForSelector('.dck-ask .dck-ask-opt');
   const f5 = p.locator('.dck-vis[data-kind=ask]').first();
   await f5.locator('.dck-ask-opt', { hasText: 'Web application' }).click();
-  await f5.locator('[aria-label=\"Next question\"]').click();
-  await f5.locator('[aria-label=\"Next question\"]').click();
+  await p.waitForFunction(() => document.querySelector('.dck-ask-progress').textContent === '2 of 3');
+  await f5.locator('[aria-label="Next question"]').click();
   await f5.locator('.dck-ask-submit').click();
   await p.waitForFunction(() => window.__sent.length === 1, null, { timeout: 6000 });
   await p.waitForFunction(() => document.querySelector('.dck-ask-note').textContent === 'Answers sent', null, { timeout: 8000 });
@@ -686,8 +686,8 @@ async function askForms() {
   await p.waitForSelector('.dck-ask .dck-ask-opt');
   const f6 = p.locator('.dck-vis[data-kind=ask]').first();
   await f6.locator('.dck-ask-opt', { hasText: 'Web application' }).click();
-  await f6.locator('[aria-label=\"Next question\"]').click();
-  await f6.locator('[aria-label=\"Next question\"]').click();
+  await p.waitForFunction(() => document.querySelector('.dck-ask-progress').textContent === '2 of 3');
+  await f6.locator('[aria-label="Next question"]').click();
   await f6.locator('.dck-ask-submit').click();
   await p.waitForTimeout(400);
   await p.focus('#main');
@@ -697,7 +697,12 @@ async function askForms() {
   const dead = await p.evaluate(() => ({ note: document.querySelector('.dck-ask-note').textContent, clicks: window.__clicks, sent: window.__sent.length }));
   assert.ok(!/Answers sent/.test(dead.note), 'not marked as sent: ' + dead.note);
   assert.strictEqual(dead.clicks, 0, 'and no send button click after you deleted it');
-  assert.ok(await f6.locator('input[type=radio]').first().isEnabled(), 'the form is unlocked again');
+  assert.strictEqual(dead.sent, 0, 'nothing was sent');
+  assert.ok(await f6.locator('textarea').isEnabled(), 'the active question is unlocked again');
+  await f6.locator('[aria-label="Previous question"]').click();
+  await f6.locator('[aria-label="Previous question"]').click();
+  assert.ok(await f6.locator('input[type=radio]').first().isEnabled(), 'earlier questions are unlocked too');
+  assert.ok(await f6.locator('.dck-ask-opt', { hasText: 'Web application' }).locator('input').isChecked(), 'unsent answer is retained');
   ok('Send straight away: deleting an unsent message by hand does not mark the form as sent');
 
   // there is no Questions section any more: forms are always drawn, and Send answers straight away lives under Messages
