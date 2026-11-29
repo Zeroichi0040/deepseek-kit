@@ -5,7 +5,7 @@
   'use strict';
 
   const {
-    BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanMemories, visualsPromptText, VARIABLES, migrateSettings, hasLegacyKeys, tokens, applyVariables, shouldInject,
+    BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanMemories, visualsPromptText, VARIABLES, migrateSettings, hasLegacyKeys, validateBackup, tokens, applyVariables, shouldInject,
     buildPrefix, summarize, describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList,
     cleanSnippetName, filterSnippets, searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,
     langFromClass, detectBlock, suggestFilename, uniqueName, makeZip, MEMORY_GENERAL,
@@ -170,7 +170,7 @@
         fabPos = cleanFab(r.dck_fab);
         settings = migrateSettings(r.dck_settings);
         memories = cleanMemories(r.dck_memories);
-        let dirty = hasLegacyKeys(r.dck_settings) || (r.dck_settings && 'starterSeeded' in r.dck_settings);
+        const dirty = hasLegacyKeys(r.dck_settings);
         countGen = typeof r.dck_counts_gen === 'string' ? r.dck_counts_gen : '';
         counts = r.dck_counts && typeof r.dck_counts === 'object' && !Array.isArray(r.dck_counts) ? r.dck_counts : {};
         if (dirty) save(); // write the migrated shape back once
@@ -1226,10 +1226,10 @@
         h('div', { class: 'dck-name' }, m.key, h('span', { class: 'dck-status ' + info.cls, 'data-mi': String(index) }, info.label)),
         h('div', { class: 'dck-sub clip' }, m.value),
         h('div', { class: 'dck-sub' }, m.importance === 'always' ? 'Always included' : m.importance === 'first' ? 'Included with the first message' : 'Included when mentioned')),
-      iconBtn('edit', 'Edit ' + m.key, () => { ui.editingMemory = index; render(); }));
+      iconBtn('edit', 'Edit ' + m.key, () => { ui.editingMemory = m.id; render(); }));
   }
 
-  function memoryEditor(m, index, creating = false) {
+  function memoryEditor(m, creating = false) {
     const key = h('input', { value: m.key, placeholder: 'Key', 'aria-label': 'Key' });
     const val = h('textarea', { value: m.value, placeholder: 'Value', 'aria-label': 'Value', rows: 3 });
     const cat = categorySelect('memory', m);
@@ -1258,7 +1258,7 @@
           },
         }, 'Save'),
         h('button', { type: 'button', class: 'dck-btn', onclick: () => { ui.editingMemory = null; render(); } }, 'Cancel'),
-        creating ? null : h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { memories.splice(index, 1); ui.editingMemory = null; commit(); render(); } }, 'Delete')));
+        creating ? null : h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { memories = memories.filter(note => note.id !== m.id); ui.editingMemory = null; commit(); render(); } }, 'Delete')));
   }
 
   function renderMemory(body) {
@@ -1523,24 +1523,25 @@
     importInput.addEventListener('change', async () => {
       try {
         const file = importInput.files[0];
+        if (!file) return;
         if (file.size > 5 * 1024 * 1024) throw new Error('too large');
-        const data = JSON.parse(await file.text());
-        if (!data || typeof data !== 'object') throw new Error('not a backup');
-        if (data.settings) settings = migrateSettings(data.settings);
-        if (Array.isArray(data.memories)) memories = cleanMemories(data.memories);
+        const data = validateBackup(JSON.parse(await file.text()));
+        const summary = [];
+        if (data.settings) summary.push('Settings, prompts (' + settings.prompts.length + ' → ' + data.settings.prompts.length + '), snippets (' + settings.snippets.length + ' → ' + data.settings.snippets.length + ')');
+        if (data.memories) summary.push('Memory notes (' + memories.length + ' → ' + data.memories.length + ')');
+        if (!window.confirm('Replace the following data with this backup?\n\n' + summary.join('\n') + '\n\nExport your current data first if you need a recovery copy.')) return;
+        if (data.settings) settings = data.settings;
+        if (data.memories) memories = data.memories;
         commit(); syncAll(); render(); toast('Imported');
       } catch (err) { toast('Invalid file'); }
-      importInput.value = ''; // so choosing the same file again still counts as a change
+      finally { importInput.value = ''; } // also reset after cancellation
     });
     body.append(accordion('data', 'Backup', 'Export or import your prompts, notes and snippets', (box) => {
       box.append(h('div', { class: 'dck-two' },
         h('button', {
           type: 'button', class: 'dck-btn',
           onclick: () => {
-            const blob = new Blob([JSON.stringify({ settings, memories }, null, 2)], { type: 'application/json' });
-            const a = h('a', { href: URL.createObjectURL(blob), download: 'deepseek-kit.json' });
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(a.href), 1000); // not at once: some browsers cancel the download
+            saveFile('deepseek-kit.json', JSON.stringify({ settings, memories }, null, 2), 'application/json');
           },
         }, icon('down'), 'Export'),
         h('button', { type: 'button', class: 'dck-btn', onclick: () => importInput.click() }, icon('up'), 'Import')),
@@ -1653,8 +1654,8 @@
       if (p || builtin) overlay(drawer, creating ? 'New prompt' : 'Edit prompt', promptEditor(p, builtin, creating), () => { ui.editingId = null; render(); });
     } else if (ui.tab === 'memory' && ui.editingMemory !== null) {
       const creating = ui.editingMemory === NEW_ITEM;
-      const m = creating ? { key: '', value: '', importance: 'called', enabled: true } : memories[ui.editingMemory];
-      if (m) overlay(drawer, creating ? 'New note' : 'Edit note', memoryEditor(m, ui.editingMemory, creating), () => { ui.editingMemory = null; render(); });
+      const m = creating ? { id: newId(), key: '', value: '', importance: 'called', enabled: true } : memories.find(note => note.id === ui.editingMemory);
+      if (m) overlay(drawer, creating ? 'New note' : 'Edit note', memoryEditor(m, creating), () => { ui.editingMemory = null; render(); });
     } else if (ui.tab === 'snippets' && ui.editingSnippetId !== null) {
       const creating = ui.editingSnippetId === NEW_ITEM;
       const item = creating ? { id: newId(), name: '', text: '' } : settings.snippets.find(x => x.id === ui.editingSnippetId);

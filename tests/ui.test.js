@@ -500,7 +500,8 @@ async function boot(stored, memories) {
     assert.ok(Array.from(q('select[aria-label="When to include"]').options).some(o => o.value === 'first'), 'new editor offers First message');
     q('select[aria-label="When to include"]').value = 'called';
     a.btn('Save').click();
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(a.saved.dck_memories)), [{ key: 'my city', value: 'Sample City', importance: 'called', category: 'About me', enabled: true }]);
+    assert.ok(a.saved.dck_memories[0].id, 'new notes get a stable id');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(a.saved.dck_memories.map(({ id, ...note }) => note))), [{ key: 'my city', value: 'Sample City', importance: 'called', category: 'About me', enabled: true }]);
     assert.ok(!q('.dck-item-overlay'), 'saving closes the note editor');
     assert.ok(a.text().includes('my city') && a.text().includes('About me') && a.text().includes('Included when mentioned'));
     assert.ok(a.text().includes('Not mentioned'), 'status idle: ' + a.text());

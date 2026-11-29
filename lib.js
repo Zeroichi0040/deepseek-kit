@@ -92,7 +92,7 @@
   const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
   function newId() {
-    return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    return typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
   }
 
   // Normalizes stored settings. Older versions had a single "systemPrompt" plus a multi-prompt switch;
@@ -119,14 +119,62 @@
     }));
   }
   function cleanMemories(list) {
-    return (Array.isArray(list) ? list : []).filter(isObj).map((m) => ({
-      ...m,
-      key: String(m.key == null ? '' : m.key),
-      value: String(m.value == null ? '' : m.value),
-      importance: m.importance === 'always' || m.importance === 'first' ? m.importance : 'called',
-      category: String(m.category == null ? '' : m.category),
-      enabled: m.enabled !== false,
-    }));
+    const rows = (Array.isArray(list) ? list : []).filter(isObj);
+    const existing = new Set(rows.filter(m => typeof m.id === 'string' && m.id.trim()).map(m => m.id));
+    const seen = new Set();
+    return rows.map((m, index) => {
+      let id = typeof m.id === 'string' && m.id.trim() ? m.id : '';
+      if (!id || seen.has(id)) {
+        id = 'legacy-memory-' + index;
+        while (existing.has(id) || seen.has(id)) id += '-';
+      }
+      seen.add(id);
+      return { ...m, id,
+        key: String(m.key == null ? '' : m.key),
+        value: String(m.value == null ? '' : m.value),
+        importance: m.importance === 'always' || m.importance === 'first' ? m.importance : 'called',
+        category: String(m.category == null ? '' : m.category),
+        enabled: m.enabled !== false,
+      };
+    });
+  }
+
+  // Validate all supplied data before migration or modification of state.
+  // Legacy partial backups are accepted; omitted top-level sections remain untouched.
+  function validateBackup(data) {
+    const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    const fail = () => { throw new Error('Invalid backup'); };
+    if (!isObj(data) || (!has(data, 'settings') && !has(data, 'memories'))) fail();
+    const out = {};
+    const records = (list, fields) => Array.isArray(list) && list.every(row => isObj(row) &&
+      fields.every(k => typeof row[k] === 'string') &&
+      (!has(row, 'enabled') || typeof row.enabled === 'boolean') &&
+      (!has(row, 'category') || typeof row.category === 'string') &&
+      (!has(row, 'id') || typeof row.id === 'string'));
+    if (has(data, 'settings')) {
+      const s = data.settings;
+      if (!isObj(s) || !Object.keys(s).some(k => has(DEFAULTS, k) || hasLegacyKeys({ [k]: true }) || k === 'drawerOrganization')) fail();
+      for (const [k, type] of Object.entries({ systemPrompt: 'string', mode: 'string', everyN: 'number', multiPrompt: 'boolean', askEnabled: 'boolean', starterSeeded: 'boolean', chipsInline: 'boolean' })) {
+        if (has(s, k) && typeof s[k] !== type) fail();
+      }
+      for (const k of Object.keys(DEFAULTS)) {
+        if (!has(s, k)) continue;
+        const v = s[k], expected = DEFAULTS[k];
+        if (Array.isArray(expected)) {
+          if (!records(v, ['name', 'text'])) fail();
+          if (k === 'prompts' && v.some(row => (has(row, 'schedule') && !['first','always','every'].includes(row.schedule)) ||
+            (has(row, 'everyN') && (!Number.isInteger(row.everyN) || row.everyN < 1)))) fail();
+        } else if (typeof v !== typeof expected || (typeof v === 'number' && !Number.isFinite(v))) fail();
+      }
+      if (has(s, 'drawerOrganization') && (!isObj(s.drawerOrganization) || Object.values(s.drawerOrganization).some(entry =>
+        !isObj(entry) || Object.values(entry).some(value => !Array.isArray(value) || value.some(x => typeof x !== 'string'))))) fail();
+      out.settings = migrateSettings(s);
+    }
+    if (has(data, 'memories')) {
+      if (!records(data.memories, ['key','value']) || data.memories.some(m => has(m, 'importance') && !['always','first','called'].includes(m.importance))) fail();
+      out.memories = cleanMemories(data.memories);
+    }
+    return out;
   }
 
   // Drawer-only metadata: never used by context generation or snippet matching.
@@ -170,7 +218,7 @@
   }
 
   function hasLegacyKeys(raw) {
-    return !!raw && ('systemPrompt' in raw || 'multiPrompt' in raw || 'mode' in raw || 'everyN' in raw || 'askEnabled' in raw);
+    return isObj(raw) && ['systemPrompt', 'multiPrompt', 'mode', 'everyN', 'askEnabled', 'starterSeeded', 'chipsInline'].some(k => Object.prototype.hasOwnProperty.call(raw, k));
   }
 
   // Words are runs of letters, digits and combining marks in any script. (The old class, \u00c0-\uffff, also held
@@ -745,7 +793,7 @@
   }
 
   const core = {
-    formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, tokens, selectMemories,
+    formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, validateBackup, tokens, selectMemories,
     scheduleDue, applyVariables, promptEntries, shouldInject, activePrompts, buildPrefix, estimateTokens, summarize,
     describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList, cleanSnippetName, filterSnippets,
     searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,
