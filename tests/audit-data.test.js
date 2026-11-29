@@ -18,4 +18,7 @@ assert.deepEqual(lib.cleanMemories([...migrated].reverse()), [...migrated].rever
 assert.equal(lib.hasLegacyKeys({ chipsInline: false }), true);
 assert.equal(lib.hasLegacyKeys({ starterSeeded: false }), true);
 assert.equal(new Set(Array.from({length: 1000}, () => lib.newId())).size, 1000);
+assert.deepEqual(lib.looseJson('prefix {"x":"keep,]",} suffix'), {x: 'keep,]'});
+assert.deepEqual(lib.looseJson('[1,2,]'), [1,2]);
+assert.equal(lib.stripContext('before ' + lib.MARKER_START + '\nsecret\n' + lib.MARKER_END + '\nhello'), 'before hello');
 console.log('Audit data regression tests passed');

@@ -501,7 +501,8 @@
 
   // Removes the inserted block (used to hide it in the chat view when "show inserted context" is off).
   function stripContext(text) {
-    return String(text || '').replace(/\[DeepSeek Kit\][\s\S]*?\[End of Instructions\]\s*/, '');
+    const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return String(text || '').replace(new RegExp(escape(MARKER_START) + '[\\s\\S]*?' + escape(MARKER_END) + '\\s*'), '');
   }
 
   // "/foo" (and nothing else) in the message box opens the snippet picker.
@@ -792,8 +793,38 @@
     return Math.max(0, Math.floor((Number(ms) || 0) / 1000)) + 's';
   }
 
+  // Tolerate fences, prose and trailing commas without changing quoted strings.
+  function looseJson(text, objectOnly = false) {
+    const raw = String(text == null ? '' : text).trim().replace(/^\x60\x60\x60[a-z]*\s*/i, '').replace(/\x60\x60\x60\s*$/, '').trim();
+    const tidy = (s) => {
+      let out = '', quoted = false, escaped = false;
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (quoted) {
+          out += c;
+          if (escaped) escaped = false;
+          else if (c === '\\') escaped = true;
+          else if (c === '"') quoted = false;
+        } else if (c === '"') { quoted = true; out += c; }
+        else if (c !== ',' || !/^\s*[}\]]/.test(s.slice(i + 1))) out += c;
+      }
+      return out;
+    };
+    const parse = (s) => { try { return { value: JSON.parse(s) }; } catch (_) { return null; } };
+    let result = parse(raw) || parse(tidy(raw));
+    if (result) return result.value;
+    const starts = (objectOnly ? ['{'] : ['{', '[']).map(c => raw.indexOf(c)).filter(i => i >= 0);
+    const end = objectOnly ? raw.lastIndexOf('}') : Math.max(raw.lastIndexOf('}'), raw.lastIndexOf(']'));
+    if (starts.length && end > Math.min(...starts)) {
+      const candidate = raw.slice(Math.min(...starts), end + 1);
+      result = parse(candidate) || parse(tidy(candidate));
+      if (result) return result.value;
+    }
+    return undefined;
+  }
+
   const core = {
-    formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, validateBackup, tokens, selectMemories,
+    looseJson, formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, validateBackup, tokens, selectMemories,
     scheduleDue, applyVariables, promptEntries, shouldInject, activePrompts, buildPrefix, estimateTokens, summarize,
     describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList, cleanSnippetName, filterSnippets,
     searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,

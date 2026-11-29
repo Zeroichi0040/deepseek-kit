@@ -8,8 +8,8 @@
     BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanMemories, visualsPromptText, VARIABLES, migrateSettings, hasLegacyKeys, validateBackup, tokens, applyVariables, shouldInject,
     buildPrefix, summarize, describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList,
     cleanSnippetName, filterSnippets, searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,
-    langFromClass, detectBlock, suggestFilename, uniqueName, makeZip, MEMORY_GENERAL,
-    memoryUsage, groupMemories, cleanCategory, resolveCount, addCounts, pruneCounts, MARKER_START,
+    langFromClass, detectBlock, suggestFilename, uniqueName, makeZip,
+    memoryUsage, resolveCount, addCounts, pruneCounts, MARKER_START,
   } = globalThis.DCK_LIB;
   const SITE = globalThis.DCK_SITE;
   const VIS = globalThis.DCK_VIS;
@@ -160,7 +160,7 @@
   }
 
   function kitVersion() {
-    try { return chrome.runtime.getManifest().version; } catch (e) { return '0.4.1'; }
+    try { return chrome.runtime.getManifest().version; } catch (e) { return 'unknown'; }
   }
 
   function load() {
@@ -2379,7 +2379,7 @@
   }
 
   function mount() {
-    applyFold(); // first thing, so reasoning blocks are folded before the page measures them
+    applyFold(); // apply as soon as the extension mounts (document_idle)
     if (document.getElementById('dck-fab')) return;
     const drawer = h('div', { id: 'dck-drawer' });
     ui.drawer = drawer;
