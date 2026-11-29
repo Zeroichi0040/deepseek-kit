@@ -578,6 +578,9 @@ async function askForms() {
   assert.ok(await first.locator('textarea').isEnabled(), 'deleting an unsent draft does not lock the card');
   await first.locator('.dck-ask-submit').click();
   const submitted = await p.inputValue('#main');
+  const submittedAnswer = await first.locator('.dck-ask-text').inputValue();
+  assert.ok(submittedAnswer.trim(), 'the snapshot contains a nonempty free-text answer');
+  assert.ok(submitted.includes('A3: ' + submittedAnswer.trim()), 'compiled answers trim surrounding whitespace');
   await first.locator('.dck-ask-text').fill('edited but not submitted');
   await p.evaluate(html => { document.getElementById('gap').insertAdjacentHTML('afterend', html); }, fence('ask', SPEC));
   const twin = p.locator('.dck-vis[data-kind=ask]').nth(1);
@@ -585,7 +588,11 @@ async function askForms() {
   await p.locator('#main').press('Enter');
   await p.waitForFunction(() => /Answers sent/.test(document.querySelector('.dck-ask-note').textContent), null, { timeout: 4000 });
   assert.ok(await first.locator('textarea').isDisabled(), 'sent: the active text field is locked');
-  assert.ok(submitted.includes(await first.locator('textarea').inputValue()), 'locked answers match the submitted snapshot');
+  assert.strictEqual(await first.locator('textarea').inputValue(), submittedAnswer, 'locked answers match the original untrimmed snapshot');
+  const actualSent = await p.evaluate(() => window.__sent.slice());
+  assert.strictEqual(actualSent.length, 1, 'the manual message was actually sent once');
+  assert.ok(actualSent[0].includes(submitted), 'the actual sent message contains the submitted answers');
+  assert.ok(!actualSent[0].includes('edited but not submitted'), 'later form edits were not sent');
   assert.notStrictEqual(await first.locator('textarea').inputValue(), 'edited but not submitted');
   assert.ok(await twin.locator('input[type=radio]').first().isEnabled(), 'identical second form remains independent');
   await p.evaluate(() => { document.getElementById('gap').nextElementSibling.remove(); });
