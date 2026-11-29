@@ -434,10 +434,6 @@
   // A home send may create its chat before its composer clears, or even before our first poll.
   // Hold that attempt briefly for a newly rendered matching message; never infer a send from navigation alone.
   // A second route change or a known conversation cancels the attempt.
-  function matchingUserMessage(r) {
-    const expected = messageText(r.text);
-    return !!expected && SITE.userChatMessages().some(m => !r.messages.has(m) && messageText(m.textContent || '') === expected);
-  }
   function checkTransition(r, path) {
     if (r.path !== '/' || !newChatPath(path) || (r.destination && r.destination !== path)) {
       finishSend(r, false);
@@ -448,7 +444,7 @@
       r.destination = path;
     }
     const expected = messageText(r.text);
-    if (r.requireMessage ? matchingUserMessage(r) : expected && SITE.chatMessages().some((m) => !r.messages.has(m) && messageText(m.textContent || '') === expected)) {
+    if (expected && SITE.chatMessages().some((m) => !r.messages.has(m) && messageText(m.textContent || '') === expected)) {
       finishSend(r, true, path);
     }
   }
@@ -458,11 +454,11 @@
       const path = location.pathname;
       if (now - r.t0 >= SEND_ACK_WAIT) { finishSend(r, false); logEvent('Message not counted: send not confirmed'); }
       else if (path !== r.path || r.destination) checkTransition(r, path);
-      else if (r.requireMessage ? matchingUserMessage(r) : boxCleared(r.el)) finishSend(r, true);
+      else if (boxCleared(r.el)) finishSend(r, true);
     });
     if (!sends.size) { clearInterval(sendTimer); sendTimer = 0; }
   }
-  function watchSend(el, countEnabled = true, requireMessage = false) {
+  function watchSend(el, countEnabled = true) {
     const text = el.value;
     const path = location.pathname;
     for (const r of Array.from(sends)) {
@@ -472,14 +468,12 @@
         finishSend(r, false); // a new explicit send supersedes an unresolved transition
         continue;
       }
-      if (r.text === text && (!r.requireMessage || requireMessage)) return; // do not duplicate the same attempt
-      // A trusted Enter/named Send may supersede a passive click observation.
-      finishSend(r, !r.requireMessage, undefined, false);
+      if (r.text === text) return; // the same send, triggered twice (Enter and a click, or Enter pressed again)
+      finishSend(r, true, undefined, false); // a superseded attempt is not proof of submitted answers
     }
     const askEntries = [...askPending.values()].filter(entry => entry.path === path && entry.el === el && text.includes(entry.text));
     if (!countEnabled && !askEntries.length) return;
-    sends.add({ el, path, text, countEnabled, askEntries, requireMessage, t0: Date.now(),
-      messages: new Set(requireMessage ? SITE.userChatMessages() : path === '/' ? SITE.chatMessages() : []) });
+    sends.add({ el, path, text, countEnabled, askEntries, t0: Date.now(), messages: new Set(path === '/' ? SITE.chatMessages() : []) });
     if (!sendTimer) sendTimer = setInterval(checkSends, 100);
   }
   // You are editing the box: a send that already went out (box cleared) counts, one still waiting is dropped.
@@ -489,9 +483,6 @@
       if (location.pathname !== r.path || r.destination) {
         checkTransition(r, location.pathname);
         finishSend(r, false);
-      } else if (r.requireMessage) {
-        if (matchingUserMessage(r)) finishSend(r, true);
-        else if (!boxCleared(el)) finishSend(r, false);
       } else finishSend(r, boxCleared(el));
     });
   }
@@ -755,18 +746,10 @@
     if (e.target.closest('#dck-drawer, .dck-vis')) return;
     const el = getComposer();
     if (!el || !el.value.trim()) return;
-    const b = SITE.sendButton(el, true); // only a button that says it sends: an unrelated toolbar click is left alone
+    const b = SITE.sendButton(el, true); // only a recognized Send action; unrelated toolbar clicks are left alone
     if (b && b.contains(e.target)) {
       if (settings.autoInsertOnEnter) onSendIntent(e, el);
       else watchSend(el, false);
-      return;
-    }
-    // Unlabelled toolbar icons are not safe to intercept as Send. If a question draft
-    // is pending, observe a click on the usual fallback candidate without changing the
-    // draft, count, or dispatch. Only a new matching user bubble can confirm the send.
-    if (askPending.size) {
-      const candidate = SITE.sendButton(el);
-      if (candidate && candidate.contains(e.target)) watchSend(el, false, true);
     }
   }, true);
 
@@ -2240,8 +2223,7 @@
     st.ask.note('Sending...');
     // Enter goes through the Kit's own handler (count, due context); a 'review' means it put that context in the box.
     sendWithConfirmation(el, { reviewOnContext: true }).then((result) => {
-      // A failed automatic send can still be completed manually. Keep the snapshot
-      // only while the same conversation/composer still contains the original answers.
+      // Failed automatic sends can still be completed manually using the original snapshot.
       if (result !== 'sent' && location.pathname === entry.path && el.isConnected && el.value.includes(entry.text)) askWatch(entry);
       if (result === 'sent') { askMarkSent(entry.key, entry.answers); logEvent('Answers sent'); }
       else if (result === 'review') { form.lock(false); form.note('Context added - review it, then press Enter to send'); askWatch(entry); }

@@ -635,28 +635,25 @@ async function askForms() {
   assert.ok(/review it/.test(rev.note) && rev.box.indexOf('[DeepSeek Kit]') >= 0 && rev.box.indexOf('Here are my answers') > 0 && rev.sent === 0, 'due context is added for review, not sent: ' + JSON.stringify(rev).slice(0, 300));
   ok('Send straight away: when context is due the Kit adds it and waits for you');
 
-  // Simulate DeepSeek's unlabeled Send icon. The strict selector cannot recognize
-  // it; an actual matching user-message bubble must confirm the passive click.
+  // Actual live Send markup: same classes as Stop, but a distinct SVG path.
   await nf.locator('.dck-ask-text').fill('edited after context review');
-  await p.evaluate(() => {
-    const send = document.getElementById('sendbtn');
-    send.removeAttribute('aria-label');
-    send.id = 'icon-only';
+  await p.evaluate(html => {
+    const old = document.getElementById('sendbtn');
+    old.outerHTML = html;
+    const send = document.querySelector('#box .ds-button');
     send.addEventListener('click', () => {
-      const msg = document.createElement('div');
-      msg.className = 'ds-message';
-      msg.setAttribute('data-message-author-role', 'user');
-      msg.textContent = window.__sent.at(-1);
-      document.getElementById('box').before(msg);
+      window.__clicks++;
+      const m = document.getElementById('main');
+      window.__sent.push(m.value); m.value = '';
     });
-  });
-  await p.locator('#icon-only').click();
+  }, "<div style=\"width: fit-content;\"><div role=\"button\" class=\"ds-button ds-button--primary ds-button--filled ds-button--circle ds-button--m ds-button--icon-relative-m _52c986b\" style=\"--dsl-button-height: 34px;\" tabindex=\"0\"><div class=\"ds-button__background\"></div><div class=\"ds-button__icon ds-button__icon--last-child\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M8.3125 0.980206C8.66767 1.05312 8.97902 1.2042 9.2627 1.43235C9.48724 1.613 9.73029 1.85795 9.97949 2.10716L14.707 6.8347L13.293 8.24876L9 3.95579V15.0417H7V3.95579L2.70703 8.24876L1.29297 6.8347L6.02051 2.10716C6.26971 1.85795 6.51277 1.613 6.7373 1.43235C6.97662 1.23988 7.28445 1.04404 7.6875 0.980206C7.8973 0.947029 8.1031 0.955183 8.3125 0.980206Z\" fill=\"currentColor\"></path></svg></div></div></div>");
+  await p.locator('#box .ds-button svg path').click();
   await p.waitForFunction(() => document.querySelector('.dck-ask-note').textContent === 'Answers sent', null, { timeout: 5000 });
   assert.strictEqual(await nf.locator('.dck-ask-text').inputValue(), '', 'mouse send restores the submitted answer, not later edits');
   assert.ok(await nf.locator('.dck-ask-text').isDisabled(), 'unlabelled mouse send locks the form');
   assert.strictEqual(await p.evaluate(() => window.__sent.length), 1, 'the click sent exactly once');
   assert.ok(!(await p.evaluate(() => window.__sent[0])).includes('edited after context review'));
-  ok('unlabelled mouse send confirms only the submitted snapshot after a user message appears');
+  ok('actual DeepSeek Send icon confirms the original submitted snapshot');
 
   // ... and with nothing due it goes out on Enter
   await p.goto('https://chat.deepseek.com/a/chat/s/1'); // an existing chat: nothing is due, so Enter just sends

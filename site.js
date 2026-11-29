@@ -74,22 +74,43 @@
   const IS_SEND = /send|submit|\u53d1\u9001/i;
   const nameOf = (b) => [b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('data-testid'), b.getAttribute('name'), b.id].filter(Boolean).join(' ');
 
+  // Captured from the live DeepSeek composer. Send and Stop share all container
+  // classes; distinguish their SVG paths, without depending on hashed classes.
+  const SEND_ICON = 'M8.3125 0.980206C8.66767 1.05312 8.97902 1.2042 9.2627 1.43235C9.48724 1.613 9.73029 1.85795 9.97949 2.10716L14.707 6.8347L13.293 8.24876L9 3.95579V15.0417H7V3.95579L2.70703 8.24876L1.29297 6.8347L6.02051 2.10716C6.26971 1.85795 6.51277 1.613 6.7373 1.43235C6.97662 1.23988 7.28445 1.04404 7.6875 0.980206C7.8973 0.947029 8.1031 0.955183 8.3125 0.980206Z';
+  const STOP_ICON = 'M2 4.88C2 3.68009 2 3.08013 2.30557 2.65954C2.40426 2.52371 2.52371 2.40426 2.65954 2.30557C3.08013 2 3.68009 2 4.88 2H11.12C12.3199 2 12.9199 2 13.3405 2.30557C13.4763 2.40426 13.5957 2.52371 13.6944 2.65954C14 3.08013 14 3.68009 14 4.88V11.12C14 12.3199 14 12.9199 13.6944 13.3405C13.5957 13.4763 13.4763 13.5957 13.3405 13.6944C12.9199 14 12.3199 14 11.12 14H4.88C3.68009 14 3.08013 14 2.65954 13.6944C2.52371 13.5957 2.40426 13.4763 2.30557 13.3405C2 12.9199 2 12.3199 2 11.12V4.88Z';
+  function composerAction(b) {
+    if (!b.matches('.ds-button.ds-button--primary.ds-button--filled.ds-button--circle')) return '';
+    const path = b.querySelector('svg[viewBox="0 0 16 16"] path');
+    const d = path && (path.getAttribute('d') || '').replace(/\s+/g, '');
+    if (d === SEND_ICON.replace(/\s+/g, '')) return 'send';
+    if (d === STOP_ICON.replace(/\s+/g, '')) return 'stop';
+    // Do not guess at an unknown primary circular action.
+    return 'unknown';
+  }
+
   // The send button for the message box. Candidates are the enabled icon buttons around the box that are not ours.
   // A button named like "send" or type=submit wins; buttons named like attach, voice, search and so on are never
   // chosen; otherwise the right-most one is taken (the send button sits at the right end of the toolbar).
-  // strict: only a button that says it is the send button (name or type=submit), never the right-most guess. Used to
+  // strict: only a recognized Send icon, name or type=submit, never the right-most guess. Used to
   // decide whether a click was a send, where guessing wrong would act on an unrelated toolbar click.
   function sendButton(el, strict) {
     let node = el;
     for (let i = 0; i < 6 && node && node.parentElement; i++) {
       node = node.parentElement;
-      const btns = Array.from(node.querySelectorAll('[role="button"], button')).filter(
-        (b) => !b.closest(OURS) && b.querySelector('svg') && b.getAttribute('aria-disabled') !== 'true' && !b.disabled
+      const all = Array.from(node.querySelectorAll('[role="button"], button')).filter(
+        b => !b.closest(OURS) && b.querySelector('svg')
       );
+      const enabled = b => b.getAttribute('aria-disabled') !== 'true' && !b.disabled && !b.hasAttribute('disabled') && !b.classList.contains('ds-button--disabled');
+      const known = all.filter(b => composerAction(b) === 'send');
+      if (known.length) return known.filter(enabled).at(-1) || null;
+      // A generating composer has a Stop icon, not a Send button. Never fall
+      // back to another toolbar button when that action is present.
+      if (all.some(b => composerAction(b) === 'stop')) return null;
+      const btns = all.filter(enabled);
       if (!btns.length) continue;
-      const named = btns.filter((b) => IS_SEND.test(nameOf(b)) || b.getAttribute('type') === 'submit');
+      const named = btns.filter(b => !NOT_SEND.test(nameOf(b)) && (IS_SEND.test(nameOf(b)) || b.getAttribute('type') === 'submit'));
       if (named.length) return named[named.length - 1];
-      if (strict) continue;
+      if (strict || all.some(b => composerAction(b) === 'unknown')) continue;
       const rest = btns.filter((b) => !NOT_SEND.test(nameOf(b)));
       if (!rest.length) continue;
       let best = rest[rest.length - 1];
@@ -301,16 +322,7 @@
     return !!message && !message.querySelector('.ds-markdown, .ds-think-content, textarea');
   }
 
-  // For passive send confirmation, accept only a new user-message bubble, not arbitrary
-  // assistant output or a composer mirror. Explicit author markers also cover plain markup.
-  function userChatMessages(doc = document) {
-    const candidates = Array.from(doc.querySelectorAll('.ds-message, .ds-message--user, .ds-user-message, .fbb737a4, [data-message-author-role="user"], [data-message-role="user"], [data-role="user"]'));
-    return candidates.filter(m => !m.closest(OURS) && !m.querySelector('textarea') &&
-      textNodes(m, n => !!n.nodeValue.trim() && userMessageText(n)).length > 0 &&
-      !candidates.some(outer => outer !== m && outer.contains(m)));
-  }
-
-  const api = { questionBlockKey, userMessageText, userChatMessages,
+  const api = { questionBlockKey, userMessageText,
     BLOCK_SEL, oncePerFrame, textNodes, findByText, firstText, composer, chatMessages, sendButton, composerBox, toolbarPills,
     buttonAppearance, copyButton, codeBlocks, affectedCodeBlocks, blockBox, blockLang, blockBusy, reasoningBlocks, blockOfHeader, blockKey, blockIsOpen, blockLabel, blockLive, blockThoughtLength, probe,
   };

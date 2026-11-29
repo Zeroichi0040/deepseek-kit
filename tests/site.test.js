@@ -94,6 +94,20 @@ const ok = (m) => console.log('ok  ' + m);
     assert.strictEqual(r.SITE.sendButton(r.ta).id, 'ok', 'disabled buttons are skipped');
     ok('send button: named send wins, attach/mic never chosen, no guess when only those exist');
   }
+  // Actual live composer markup: neither icon has an accessible label or ID.
+  {
+    const mk = html => page('<div><textarea></textarea><div role="button" aria-label="Attach"><svg></svg></div>' + html + '<div role="button"><svg></svg></div></div>');
+    const a = mk(fx('send-button.html'));
+    const send = a.doc.querySelector('.ds-button');
+    assert.strictEqual(a.SITE.sendButton(a.SITE.composer(), true), send, 'strict finder recognizes actual unlabeled Send');
+    assert.strictEqual(a.SITE.sendButton(a.SITE.composer()), send, 'known Send wins over other unlabeled icons');
+    send.setAttribute('aria-disabled', 'true');
+    assert.strictEqual(a.SITE.sendButton(a.SITE.composer()), null, 'disabled Send never falls back to another icon');
+    const b = mk(fx('stop-button.html'));
+    assert.strictEqual(b.SITE.sendButton(b.SITE.composer(), true), null, 'Stop is not a Send intent');
+    assert.strictEqual(b.SITE.sendButton(b.SITE.composer()), null, 'automatic fallback never clicks Stop or a neighboring icon');
+    ok('live composer Send/Stop markup is recognized safely');
+  }
   // block language and box, also after our own header buttons were added
   {
     const { doc, SITE } = page(fx('codeblock.html') + '<div class="md-code-block"><div><span>chart</span><div><div role="button"><span>+ ZIP</span></div><div role="button"><span>Copy</span></div></div></div><pre>{}</pre></div><pre class="x"><code class="language-viz">a</code></pre>');
