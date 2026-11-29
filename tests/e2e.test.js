@@ -50,7 +50,7 @@ const noHeader = '<pre id="nohead" style="margin:12px 0;padding:12px">plain bloc
 
 async function codeBlocks() {
   const ctx = await launch(1000, 900);
-  const p = await open(ctx, `<body style="background:#111;color:#eee;width:560px">${blk('html', '&lt;h1&gt;Hi&lt;/h1&gt;')}${blk('python', long)}${plainBlk('python', 'print(1)')}${noHeader}<div style="position:fixed;left:200px;right:200px;bottom:30px;height:90px;border-radius:20px;background:#2b2b2e"><textarea style="width:90%"></textarea></div></body>`);
+  const p = await open(ctx, `<body style="background:#111;color:#eee;width:560px">${blk('html', '&lt;h1&gt;Hi&lt;/h1&gt;')}${blk('python', long)}${plainBlk('python', 'print(1)')}${noHeader}<div style="position:fixed;left:200px;right:200px;bottom:30px;height:90px;border-radius:20px;background:#2b2b2e"><textarea style="width:90%"></textarea><div role="button" aria-label="Send"><svg></svg></div></div></body>`);
   await p.waitForSelector('[data-dck-act]');
   const acts = () => p.evaluate(() => Array.from(document.querySelectorAll('.cb')).map((cb) => Array.from(cb.querySelectorAll('.acts > div')).map((n) => n.textContent.trim()).join(',')));
   assert.deepStrictEqual(await acts(), ['+ ZIP,Copy,Download', 'Expand (30 lines),+ ZIP,Copy,Download', '+ ZIP,Copy,Download']);
@@ -229,7 +229,7 @@ function fence(lang, code, busy) {
 const CHART = JSON.stringify({ type: 'bar', title: 'Monthly API usage', subtitle: 'Calls in thousands', labels: ['Jan', 'Feb', 'Mar'], series: [{ name: 'Calls', values: [12, 19, 15] }] }, null, 1);
 const WIDGET = '<div class="v-card"><div class="v-title">Counter</div><button id="inc">Add</button> <span id="n" class="v-stat">0</span> <button id="self">Navigate frame</button><div style="height:300px"></div></div>\n<script>var n=0;document.getElementById("inc").onclick=function(){n++;document.getElementById("n").textContent=n};document.getElementById("self").onclick=function(){window.location.href="about:blank"}</script>';
 const BROKEN = '<div>x</div><script>throw new Error("boom")</script>';
-const visPage = (inner, bg) => `<body style="background:${bg || '#151517'};color:#eee;margin:0"><div style="width:700px;padding:20px">${inner}</div><div style="border-radius:20px;background:#2b2b2e;padding:16px;width:700px;margin:20px"><textarea style="width:100%"></textarea></div></body>`;
+const visPage = (inner, bg) => `<body style="background:${bg || '#151517'};color:#eee;margin:0"><div style="width:700px;padding:20px">${inner}</div><div style="border-radius:20px;background:#2b2b2e;padding:16px;width:700px;margin:20px"><textarea style="width:100%"></textarea><div role="button" aria-label="Send"><svg></svg></div></div></body>`;
 
 async function visuals() {
   const ctx = await launch(1000, 900);
@@ -392,17 +392,25 @@ async function visuals() {
 // ---------- Hidden mode must not touch the site's hidden measuring copy of a box (its height comes from that text)
 async function mirror() {
   const ctxText = '[DeepSeek Kit]\nInstructions (Default):\nline\n[End of Instructions]\n\nhello';
-  const html = `<body style="background:#151517;color:#eee;margin:0"><div id="bubble">${ctxText.replace(/\n/g, '<br>')}</div><div id="wrap"><textarea id="ta"></textarea><div class="ds-textarea__mirror" id="mir"></div></div><div id="wrap2"><textarea id="ta2"></textarea><div class="b13855df" id="mir2"></div></div></body>`;
+  const html = `<body style="background:#151517;color:#eee;margin:0"><div id="bubble" data-message-author-role="user">${ctxText.replace(/\n/g, '<br>')}</div><div id="assistant" data-message-author-role="assistant"></div><div id="unrelated"></div><div id="wrap"><textarea id="ta"></textarea><div class="ds-textarea__mirror" id="mir"></div></div><div id="wrap2"><textarea id="ta2"></textarea><div class="b13855df" id="mir2"></div></div></body>`;
   const ctx = await launch(1000, 800);
   const p = await open(ctx, html);
   await p.click('#dck-fab');
   await p.locator('#dck-drawer button:has-text("Hidden")').first().click();
   await p.waitForTimeout(500);
-  await p.evaluate((t) => { document.getElementById('mir').textContent = t; document.getElementById('mir2').textContent = t; document.getElementById('bubble').textContent = t; }, ctxText);
+  await p.evaluate((t) => { document.getElementById('mir').textContent = t; document.getElementById('mir2').textContent = t; document.getElementById('bubble').textContent = t; document.getElementById('assistant').textContent = t; document.getElementById('unrelated').textContent = t; }, ctxText);
   await p.waitForTimeout(600);
   assert.strictEqual(await p.evaluate(() => document.getElementById('mir').textContent.indexOf('[DeepSeek Kit]') === 0), true, 'the measuring copy keeps its full text');
   assert.strictEqual(await p.evaluate(() => document.getElementById('mir2').textContent.indexOf('[DeepSeek Kit]') === 0), true, 'the message box copy (any class name) keeps its full text');
   assert.strictEqual(await p.evaluate(() => document.getElementById('bubble').textContent.indexOf('[DeepSeek Kit]') === -1), true, 'the chat bubble is still shortened');
+  assert.strictEqual(await p.locator('#assistant').textContent(), ctxText, 'assistant text is not stripped');
+  assert.strictEqual(await p.locator('#unrelated').textContent(), ctxText, 'non-message text is not stripped');
+  // The drawer is already open; the floating button is hidden while it is open.
+  await p.locator('label.dck-onlabel').click();
+  assert.strictEqual(await p.locator('input[aria-label="Enable DeepSeek Kit"]').isChecked(), false);
+  await p.evaluate(t => { document.getElementById('bubble').textContent = t; }, ctxText);
+  await p.waitForTimeout(400);
+  assert.strictEqual(await p.locator('#bubble').textContent(), ctxText, 'disabled Kit leaves user message intact');
   ok('Hidden mode: bubbles are shortened, the site measuring copy of a box is left alone');
   await ctx.close();
 }
@@ -564,10 +572,31 @@ async function askForms() {
   assert.strictEqual(await p.evaluate(() => window.__enter), enters, 'and the site never sees it as a send');
   ok('typing inside the form never inserts context or sends');
 
-  // sent: once the message box is emptied (Enter pressed) the card turns read-only, and survives the site redrawing it
+  // A deleted draft is not sent. Re-add, then edit the form without re-adding.
   await p.fill('#main', '');
+  await p.waitForTimeout(800);
+  assert.ok(await first.locator('textarea').isEnabled(), 'deleting an unsent draft does not lock the card');
+  await first.locator('.dck-ask-submit').click();
+  const submitted = await p.inputValue('#main');
+  const submittedAnswer = await first.locator('.dck-ask-text').inputValue();
+  assert.ok(submittedAnswer.trim(), 'the snapshot contains a nonempty free-text answer');
+  assert.ok(submitted.includes('A3: ' + submittedAnswer.trim()), 'compiled answers trim surrounding whitespace');
+  await first.locator('.dck-ask-text').fill('edited but not submitted');
+  await p.evaluate(html => { document.getElementById('gap').insertAdjacentHTML('afterend', html); }, fence('ask', SPEC));
+  const twin = p.locator('.dck-vis[data-kind=ask]').nth(1);
+  await twin.locator('input[type=radio]').first().waitFor();
+  await p.locator('#main').press('Enter');
   await p.waitForFunction(() => /Answers sent/.test(document.querySelector('.dck-ask-note').textContent), null, { timeout: 4000 });
   assert.ok(await first.locator('textarea').isDisabled(), 'sent: the active text field is locked');
+  assert.strictEqual(await first.locator('textarea').inputValue(), submittedAnswer, 'locked answers match the original untrimmed snapshot');
+  const actualSent = await p.evaluate(() => window.__sent.slice());
+  assert.strictEqual(actualSent.length, 1, 'the manual message was actually sent once');
+  assert.ok(actualSent[0].includes(submitted), 'the actual sent message contains the submitted answers');
+  assert.ok(!actualSent[0].includes('edited but not submitted'), 'later form edits were not sent');
+  assert.notStrictEqual(await first.locator('textarea').inputValue(), 'edited but not submitted');
+  assert.ok(await twin.locator('input[type=radio]').first().isEnabled(), 'identical second form remains independent');
+  await p.evaluate(() => { document.getElementById('gap').nextElementSibling.remove(); });
+  await p.waitForFunction(() => document.querySelectorAll('.dck-vis[data-kind=ask]').length === 2);
   await step('Back'); await step('Back');
   assert.ok(await first.locator('input[type=radio]').first().isDisabled(), 'sent: the options are locked');
   assert.ok(await first.locator('.dck-ask-again').isVisible());
@@ -605,6 +634,36 @@ async function askForms() {
   const rev = await p.evaluate(() => ({ note: document.querySelector('.dck-ask-note').textContent, box: document.getElementById('main').value, sent: window.__sent.length }));
   assert.ok(/review it/.test(rev.note) && rev.box.indexOf('[DeepSeek Kit]') >= 0 && rev.box.indexOf('Here are my answers') > 0 && rev.sent === 0, 'due context is added for review, not sent: ' + JSON.stringify(rev).slice(0, 300));
   ok('Send straight away: when context is due the Kit adds it and waits for you');
+
+  // Actual live Send markup: same classes as Stop, but a distinct SVG path.
+  await nf.locator('.dck-ask-text').fill('edited after context review');
+  await p.evaluate(html => {
+    const old = document.getElementById('sendbtn');
+    old.outerHTML = html;
+    const send = document.querySelector('#box .ds-button');
+    send.addEventListener('click', () => {
+      window.__clicks++;
+      const m = document.getElementById('main');
+      window.__sent.push(m.value); m.value = '';
+    });
+  }, "<div style=\"width: fit-content;\"><div role=\"button\" class=\"ds-button ds-button--primary ds-button--filled ds-button--circle ds-button--m ds-button--icon-relative-m _52c986b\" style=\"--dsl-button-height: 34px;\" tabindex=\"0\"><div class=\"ds-button__background\"></div><div class=\"ds-button__icon ds-button__icon--last-child\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M8.3125 0.980206C8.66767 1.05312 8.97902 1.2042 9.2627 1.43235C9.48724 1.613 9.73029 1.85795 9.97949 2.10716L14.707 6.8347L13.293 8.24876L9 3.95579V15.0417H7V3.95579L2.70703 8.24876L1.29297 6.8347L6.02051 2.10716C6.26971 1.85795 6.51277 1.613 6.7373 1.43235C6.97662 1.23988 7.28445 1.04404 7.6875 0.980206C7.8973 0.947029 8.1031 0.955183 8.3125 0.980206Z\" fill=\"currentColor\"></path></svg></div></div></div>");
+  await p.locator('#box .ds-button svg path').click();
+  await p.waitForFunction(() => document.querySelector('.dck-ask-note').textContent === 'Answers sent', null, { timeout: 5000 });
+  assert.strictEqual(await nf.locator('.dck-ask-text').inputValue(), '', 'mouse send restores the submitted answer, not later edits');
+  assert.ok(await nf.locator('.dck-ask-text').isDisabled(), 'unlabelled mouse send locks the form');
+  assert.strictEqual(await p.evaluate(() => window.__sent.length), 1, 'the click sent exactly once');
+  assert.ok(!(await p.evaluate(() => window.__sent[0])).includes('edited after context review'));
+  ok('actual DeepSeek Send icon confirms the original submitted snapshot');
+  await settingsTab(p, 'Diagnostics');
+  await allChecks(p);
+  const report = await p.locator('#dck-drawer').innerText();
+  assert.ok(report.includes('recognized (Send icon)'), report);
+  assert.ok(report.includes('0 pending submission(s)'), report);
+  await p.locator('.dck-diagtoggle').nth(1).click();
+  const events = await p.locator('#dck-drawer').innerText();
+  assert.ok(events.includes('Send intent: mouse/button') && events.includes('Question submissions confirmed: 1'), events);
+  assert.ok(!events.includes('edited after context review'), 'diagnostics must not contain answer text');
+  await close(p);
 
   // ... and with nothing due it goes out on Enter
   await p.goto('https://chat.deepseek.com/a/chat/s/1'); // an existing chat: nothing is due, so Enter just sends

@@ -34,7 +34,8 @@
     if (!text) return { error: 'Question ' + (index + 1) + ' has no text.' };
     const rawOptions = Array.isArray(q.options) ? q.options : (Array.isArray(q.choices) ? q.choices : (Array.isArray(q.answers) ? q.answers : []));
     const options = rawOptions.map(parseOption).filter(Boolean);
-    const t = String(q.type || '').toLowerCase();
+    if (q.type != null && typeof q.type !== 'string') return { error: 'Question ' + (index + 1) + ' has an invalid type.' };
+    const t = (q.type || '').toLowerCase();
     let type = 'single';
     if (t === 'text' || t === 'open' || t === 'free' || t === 'input') type = 'text';
     else if (t === 'multi' || t === 'multiple' || t === 'checkbox' || t === 'checkboxes' || q.multiple === true || q.multi === true) type = 'multi';
@@ -53,6 +54,11 @@
   }
 
   function parseAskSpec(text) {
+    try { return parseAskData(text); }
+    catch (_) { return { ok: false, error: 'The question block contains invalid data.' }; }
+  }
+
+  function parseAskData(text) {
     const raw = String(text || '');
     if (raw.length > MAX_CHARS) return { ok: false, error: 'The question block exceeds the ' + MAX_CHARS + ' character safety limit.' };
     const data = looseJson(raw);

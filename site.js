@@ -74,30 +74,59 @@
   const IS_SEND = /send|submit|\u53d1\u9001/i;
   const nameOf = (b) => [b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('data-testid'), b.getAttribute('name'), b.id].filter(Boolean).join(' ');
 
+  // Captured from the live DeepSeek composer. Send and Stop share all container
+  // classes; distinguish their SVG paths, without depending on hashed classes.
+  const SEND_ICON = 'M8.3125 0.980206C8.66767 1.05312 8.97902 1.2042 9.2627 1.43235C9.48724 1.613 9.73029 1.85795 9.97949 2.10716L14.707 6.8347L13.293 8.24876L9 3.95579V15.0417H7V3.95579L2.70703 8.24876L1.29297 6.8347L6.02051 2.10716C6.26971 1.85795 6.51277 1.613 6.7373 1.43235C6.97662 1.23988 7.28445 1.04404 7.6875 0.980206C7.8973 0.947029 8.1031 0.955183 8.3125 0.980206Z';
+  const STOP_ICON = 'M2 4.88C2 3.68009 2 3.08013 2.30557 2.65954C2.40426 2.52371 2.52371 2.40426 2.65954 2.30557C3.08013 2 3.68009 2 4.88 2H11.12C12.3199 2 12.9199 2 13.3405 2.30557C13.4763 2.40426 13.5957 2.52371 13.6944 2.65954C14 3.08013 14 3.68009 14 4.88V11.12C14 12.3199 14 12.9199 13.6944 13.3405C13.5957 13.4763 13.4763 13.5957 13.3405 13.6944C12.9199 14 12.3199 14 11.12 14H4.88C3.68009 14 3.08013 14 2.65954 13.6944C2.52371 13.5957 2.40426 13.4763 2.30557 13.3405C2 12.9199 2 12.3199 2 11.12V4.88Z';
+  function composerAction(b) {
+    if (!b.matches('.ds-button.ds-button--primary.ds-button--filled.ds-button--circle')) return '';
+    const path = b.querySelector('svg[viewBox="0 0 16 16"] path');
+    const d = path && (path.getAttribute('d') || '').replace(/\s+/g, '');
+    if (d === SEND_ICON.replace(/\s+/g, '')) return 'send';
+    if (d === STOP_ICON.replace(/\s+/g, '')) return 'stop';
+    // Do not guess at an unknown primary circular action.
+    return 'unknown';
+  }
+
   // The send button for the message box. Candidates are the enabled icon buttons around the box that are not ours.
   // A button named like "send" or type=submit wins; buttons named like attach, voice, search and so on are never
   // chosen; otherwise the right-most one is taken (the send button sits at the right end of the toolbar).
-  // strict: only a button that says it is the send button (name or type=submit), never the right-most guess. Used to
+  // strict: only a recognized Send icon, name or type=submit, never the right-most guess. Used to
   // decide whether a click was a send, where guessing wrong would act on an unrelated toolbar click.
-  function sendButton(el, strict) {
-    let node = el;
+  // Resolve the action and its confidence in one place, so Diagnostics and send
+  // handling cannot disagree. A fallback is usable only by non-strict callers.
+  function sendControl(el, strict) {
+    let node = el, blocked = '';
+    const result = (state, button = null, method = '') => ({ state, button, method });
+    const enabled = b => b.getAttribute('aria-disabled') !== 'true' && !b.disabled && !b.hasAttribute('disabled') && !b.classList.contains('ds-button--disabled');
+    const namedSend = b => !NOT_SEND.test(nameOf(b)) && (IS_SEND.test(nameOf(b)) || b.getAttribute('type') === 'submit');
     for (let i = 0; i < 6 && node && node.parentElement; i++) {
       node = node.parentElement;
-      const btns = Array.from(node.querySelectorAll('[role="button"], button')).filter(
-        (b) => !b.closest(OURS) && b.querySelector('svg') && b.getAttribute('aria-disabled') !== 'true' && !b.disabled
+      const all = Array.from(node.querySelectorAll('[role="button"], button')).filter(
+        b => !b.closest(OURS) && b.querySelector('svg')
       );
-      if (!btns.length) continue;
-      const named = btns.filter((b) => IS_SEND.test(nameOf(b)) || b.getAttribute('type') === 'submit');
-      if (named.length) return named[named.length - 1];
+      const known = all.filter(b => composerAction(b) === 'send');
+      if (known.length) {
+        const button = known.filter(enabled).at(-1);
+        return button ? result('ready', button, 'icon') : result('disabled', null, 'icon');
+      }
+      if (all.some(b => composerAction(b) === 'stop')) return result('stop', null, 'icon');
+      const named = all.filter(b => namedSend(b) && enabled(b));
+      if (named.length) return result('ready', named.at(-1), 'label');
+      if (all.some(b => composerAction(b) === 'unknown')) { blocked = 'unknown'; continue; }
+      if (all.some(b => namedSend(b) && !enabled(b)) && !blocked) blocked = 'disabled';
       if (strict) continue;
-      const rest = btns.filter((b) => !NOT_SEND.test(nameOf(b)));
+      const rest = all.filter(b => enabled(b) && !NOT_SEND.test(nameOf(b)));
       if (!rest.length) continue;
       let best = rest[rest.length - 1];
-      rest.forEach((b) => { if (b.getBoundingClientRect().right > best.getBoundingClientRect().right + 1) best = b; });
-      return best;
+      rest.forEach(b => { if (b.getBoundingClientRect().right > best.getBoundingClientRect().right + 1) best = b; });
+      return result('fallback', best, 'position');
     }
-    return null;
+    return result(blocked || 'missing');
   }
+
+  function sendButton(el, strict) { return sendControl(el, strict).button; }
+
 
   // The rounded box that visually holds the message input (it wraps the textarea in padding and a toolbar).
   // Null when no such box is found.
@@ -260,12 +289,18 @@
     const pres = codeBlocks();
     const headed = pres.filter((p) => !!copyButton(p)).length;
     const blocks = reasoningBlocks();
+    const strictSend = sendControl(el, true);
+    const fallback = sendControl(el, false);
+    const control = strictSend.state === 'ready' || strictSend.state === 'stop' || strictSend.state === 'disabled' || strictSend.state === 'unknown' ? strictSend : fallback;
     return {
       composer: !!el,
       composerTag: el ? el.tagName.toLowerCase() : '',
       box: !!box,
       boxWidth: box ? Math.round(box.getBoundingClientRect().width) : 0,
-      send: !!(el && sendButton(el)),
+      send: !!fallback.button,
+      sendState: control.state,
+      sendMethod: control.method,
+      sendFallback: fallback.state === 'fallback',
       pills: pills.length,
       codeBlocks: pres.length,
       codeHeaders: headed,
@@ -275,7 +310,33 @@
     };
   }
 
-  const api = {
+  // Use host identity when available, with a positional fallback for unkeyed markup.
+  function questionBlockKey(pre, path) {
+    const message = pre.closest('.ds-message, [data-message-id]');
+    const item = pre.closest('[data-virtual-list-item-key]');
+    const root = message || item || pre.ownerDocument;
+    const itemKey = item && item.getAttribute('data-virtual-list-item-key');
+    const messageId = message && message.getAttribute('data-message-id');
+    const messageIndex = message ? Array.from((item || pre.ownerDocument).querySelectorAll('.ds-message, [data-message-id]')).indexOf(message) : -1;
+    return JSON.stringify([path, itemKey, messageId, messageId ? -1 : messageIndex, codeBlocks(root).indexOf(pre)]);
+  }
+
+  function userMessageText(node) {
+    const el = node && node.parentElement;
+    if (!el || el.closest(OURS + ', textarea, .md-code-block, .ds-markdown, .ds-think-content, [class*="textarea__mirror"]')) return false;
+    if (el.parentElement && el.parentElement.querySelector(':scope > textarea')) return false;
+    const role = el.closest('[data-message-author-role], [data-message-role], [data-role]');
+    if (role) {
+      const author = role.getAttribute('data-message-author-role') || role.getAttribute('data-message-role') || role.getAttribute('data-role');
+      if (author === 'assistant' || author === 'system') return false;
+      if (author === 'user') return true;
+    }
+    if (el.closest('.ds-message--user, .ds-user-message, .fbb737a4')) return true;
+    const message = el.closest('.ds-message');
+    return !!message && !message.querySelector('.ds-markdown, .ds-think-content, textarea');
+  }
+
+  const api = { questionBlockKey, userMessageText, sendControl,
     BLOCK_SEL, oncePerFrame, textNodes, findByText, firstText, composer, chatMessages, sendButton, composerBox, toolbarPills,
     buttonAppearance, copyButton, codeBlocks, affectedCodeBlocks, blockBox, blockLang, blockBusy, reasoningBlocks, blockOfHeader, blockKey, blockIsOpen, blockLabel, blockLive, blockThoughtLength, probe,
   };

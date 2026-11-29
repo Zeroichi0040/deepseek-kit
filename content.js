@@ -224,6 +224,7 @@
     save();
     applyFold(); // keeps the reasoning fold in step with the On switch and the Collapse reasoning setting
     refreshAll(true);
+    if (settings.enabled && settings.showInjected === false) scheduleStrip([document.body]);
   }
 
   // A new chat lives at "/" until the first message creates /a/chat/s/<id>. Carry the count over only if a message
@@ -236,6 +237,7 @@
         newChatCount = 0;
       }
       lastPath = p;
+      for (const [key, entry] of askPending) if (entry.path !== p) askPending.delete(key);
     }
     if (!document.hidden) refreshAll(false); // nothing to lay out in a background tab
   }, 500);
@@ -419,8 +421,16 @@
   // Compare the visible message rather than the inserted context (Hidden mode may have stripped it already).
   const messageText = (text) => stripContext(text).replace(/\s+/g, ' ').trim();
   const newChatPath = (path) => /^\/a\/chat\/s\/[^/]+\/?$/.test(path);
-  function finishSend(r, sent, destination) {
-    if (!sends.delete(r) || !sent) return;
+  function finishSend(r, sent, destination, confirmAnswers = true) {
+    if (!sends.delete(r)) return;
+    if (!sent) { logEvent('Send not confirmed'); return; }
+    logEvent(confirmAnswers ? 'Send confirmed by composer/message evidence' : 'Send superseded; answers not confirmed');
+    if (confirmAnswers) (r.askEntries || []).forEach(entry => {
+      if (askPending.get(entry.key) === entry) askPending.delete(entry.key);
+      askMarkSent(entry.key, entry.answers);
+    });
+    if (confirmAnswers && r.askEntries.length) logEvent('Question submissions confirmed: ' + r.askEntries.length);
+    if (!r.countEnabled) return;
     if (destination) addCount(destination, 1, true);
     else countSend(r.path);
   }
@@ -445,13 +455,13 @@
     const now = Date.now();
     Array.from(sends).forEach((r) => {
       const path = location.pathname;
-      if (now - r.t0 >= SEND_ACK_WAIT) { finishSend(r, false); logEvent('Message not counted: send not confirmed'); }
+      if (now - r.t0 >= SEND_ACK_WAIT) { finishSend(r, false); }
       else if (path !== r.path || r.destination) checkTransition(r, path);
       else if (boxCleared(r.el)) finishSend(r, true);
     });
     if (!sends.size) { clearInterval(sendTimer); sendTimer = 0; }
   }
-  function watchSend(el) {
+  function watchSend(el, countEnabled = true) {
     const text = el.value;
     const path = location.pathname;
     for (const r of Array.from(sends)) {
@@ -462,9 +472,12 @@
         continue;
       }
       if (r.text === text) return; // the same send, triggered twice (Enter and a click, or Enter pressed again)
-      finishSend(r, true); // the box holds something else now with no edit from you: the site cleared it and it was refilled
+      finishSend(r, true, undefined, false); // a superseded attempt is not proof of submitted answers
     }
-    sends.add({ el, path, text, t0: Date.now(), messages: new Set(path === '/' ? SITE.chatMessages() : []) });
+    const askEntries = [...askPending.values()].filter(entry => entry.path === path && entry.el === el && text.includes(entry.text));
+    if (!countEnabled && !askEntries.length) return;
+    sends.add({ el, path, text, countEnabled, askEntries, t0: Date.now(), messages: new Set(path === '/' ? SITE.chatMessages() : []) });
+    logEvent('Send awaiting confirmation (' + askEntries.length + ' pending question form(s))');
     if (!sendTimer) sendTimer = setInterval(checkSends, 100);
   }
   // You are editing the box: a send that already went out (box cleared) counts, one still waiting is dropped.
@@ -723,8 +736,9 @@
       if (!(el instanceof HTMLTextAreaElement)) return;
       if (el.closest('#dck-drawer, .dck-vis')) return; // typing in the drawer or in a question form never triggers sends
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-      if (!settings.enabled || !settings.autoInsertOnEnter) return;
-      if (!el.value.trim()) return;
+      if (!settings.enabled || !el.value.trim()) return;
+      logEvent(e.isTrusted ? 'Send intent: keyboard' : 'Send intent: programmatic Enter');
+      if (!settings.autoInsertOnEnter) { watchSend(el, false); return; }
       onSendIntent(e, el);
     },
     true
@@ -733,12 +747,16 @@
   // A send made with the mouse goes through the same steps as Enter: due context is attached (or put in the box for
   // review), the message is counted. Otherwise "first message" and "every N messages" schedules would depend on how you send.
   document.addEventListener('click', (e) => {
-    if (bypass || !settings.enabled || !settings.autoInsertOnEnter || !(e.target instanceof Element)) return;
+    if (bypass || !settings.enabled || !(e.target instanceof Element)) return;
     if (e.target.closest('#dck-drawer, .dck-vis')) return;
     const el = getComposer();
     if (!el || !el.value.trim()) return;
-    const b = SITE.sendButton(el, true); // only a button that says it sends: an unrelated toolbar click is left alone
-    if (b && b.contains(e.target)) onSendIntent(e, el);
+    const b = SITE.sendButton(el, true); // only a recognized Send action; unrelated toolbar clicks are left alone
+    if (b && b.contains(e.target)) {
+      logEvent('Send intent: mouse/button');
+      if (settings.autoInsertOnEnter) onSendIntent(e, el);
+      else watchSend(el, false);
+    }
   }, true);
 
   // The message in `el` is about to be sent by Enter or by a click on the send button (e is that event).
@@ -780,15 +798,13 @@
 
   // ---------- Hide the inserted block in the chat view (hidden mode only) ----------
   function stripNode(node) {
+    if (!settings.enabled || settings.showInjected !== false) return;
     if (node.nodeType === 3) {
-      const par = node.parentElement;
-      if (!par || par.closest('textarea, #dck-drawer, #dck-picker, #dck-chips, #dck-toast, .md-code-block, [class*="textarea__mirror"]')) return;
-      // the site's hidden measuring copy of a box sits right next to its textarea (its class name varies): leave it alone
-      if (par.parentElement && par.parentElement.querySelector(':scope > textarea')) return;
-      if (node.nodeValue && node.nodeValue.indexOf(MARKER_START) !== -1) {
-        const v = stripContext(node.nodeValue);
-        if (v !== node.nodeValue) { node.nodeValue = v; diag.stripped += 1; }
-      }
+      if (!SITE.userMessageText(node)) return;
+      const original = node.nodeValue || '';
+      if (!/^\s*\[DeepSeek Kit\]\s*\n\s*(?:Instructions \(|Things to remember about me:)/.test(original)) return;
+      const v = stripContext(original);
+      if (v !== original) { node.nodeValue = v; diag.stripped += 1; }
     } else if (node.nodeType === 1) {
       const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
       const hits = [];
@@ -825,7 +841,7 @@
       }
       if (settings.collapseThinking) scheduleThinkScan();
       if (settings.enabled || tt.timer) scheduleThinkTimerScan();
-      if (settings.showInjected !== false) return;
+      if (!settings.enabled || settings.showInjected !== false) return;
       const nodes = [];
       records.forEach((r) => {
         if (r.type === 'attributes') return;
@@ -1341,18 +1357,30 @@
   function diagnostics() {
     const p = SITE.probe();
     const rows = [];
-    const add = (label, ok, detail) => rows.push({ label: label, ok: ok, detail: detail });
+    const add = (label, ok, detail, warning = false) => rows.push({ label, ok, detail, warning });
     const hidden = settings.showInjected === false;
     add('Message box', p.composer, p.composer ? '<' + p.composerTag + '>' + (p.box ? ', rounded box found (' + p.boxWidth + 'px wide)' : ', rounded box not found') : 'not found - the site may have changed');
-    add('Send button', p.send ? true : (hidden ? false : null), p.send ? 'found' : (hidden ? 'not found - Hidden mode cannot press send' : 'not found (only needed in Hidden mode)'));
+    const sendDetail = {
+      ready: [true, 'recognized (' + (p.sendMethod === 'icon' ? 'Send icon' : 'button label/type') + ')'],
+      stop: [null, 'Stop icon recognized - generating response'],
+      disabled: [null, 'Send control recognized but disabled'],
+      fallback: [null, 'unverified - positional fallback only; mouse sends not detected', true],
+      unknown: [false, 'unrecognized composer action - site markup may have changed'],
+      missing: [false, 'not found - mouse send detection and automatic fallback unavailable'],
+    }[p.sendState];
+    if (sendDetail) {
+      if (p.sendFallback && p.sendState === 'disabled') sendDetail[1] += '; unverified fallback available';
+      add('Send button', sendDetail[0], sendDetail[1], !!sendDetail[2] || (p.sendFallback && p.sendState !== 'ready'));
+    }
     add('Toolbar pills', settings.showChips === false ? null : (p.pills > 0 ? true : null), p.pills + ' found (DeepThink, Search)' + (p.pills || settings.showChips === false ? '' : ' - chips will sit above the box'));
     add('Chip row', settings.showChips === false ? null : !!document.getElementById('dck-chips'), settings.showChips === false ? 'turned off' : (chips.inline ? 'in the message box toolbar' : 'above the message box (toolbar not found or box too narrow)'));
     const vOn = chartsOn();
     add('Widget sandbox', !vOn ? null : (vis.sandbox === 'ok' ? true : vis.sandbox === 'blocked' ? false : null), !vOn ? 'visuals are off' : vis.sandbox === 'ok' ? 'isolated frames run scripts here' : vis.sandbox === 'blocked' ? 'blocked on this page - charts still work, widgets will not' : 'checking...');
     add('Visuals on page', null, vOn ? vis.list.filter((x) => x.kind !== 'ask').length + ' chart/viz block(s), ' + vis.list.filter((x) => x.kind !== 'ask' && x.rendered).length + ' drawn, ' + vis.list.filter((x) => x.kind !== 'ask' && x.error).length + ' with an error' : 'off');
-    add('Question forms', null, vis.list.filter((x) => x.kind === 'ask').length + ' on this page, ' + vis.list.filter((x) => x.kind === 'ask' && x.error).length + ' with an error');
+    add('Question forms', null, vis.list.filter((x) => x.kind === 'ask').length + ' on this page, ' + vis.list.filter((x) => x.kind === 'ask' && x.error).length + ' with an error, ' + [...askPending.values()].filter(entry => entry.path === location.pathname).length + ' pending submission(s)');
+    add('Send tracking', null, sends.size + ' awaiting confirmation');
     add('Storage', storage.error ? false : null, storage.error ? 'last write failed: ' + storage.error : 'writes OK');
-    add('Hidden-mode cleanup', null, hidden ? 'on, ' + diag.stripped + ' block(s) hidden this session' : 'off (context is Visible)');
+    add('Hidden-mode cleanup', null, !settings.enabled ? 'off (Kit is disabled)' : hidden ? 'on, ' + diag.stripped + ' block(s) hidden this session' : 'off (context is Visible)');
     const toolsState = settings.codeTools === false ? 'tools off' : 'tools on';
     add('Code block headers', settings.codeTools === false || !p.codeBlocks ? null : p.codeHeaders === p.codeBlocks, p.codeBlocks + ' code block(s), ' + p.codeHeaders + ' with a Copy button found, ' + toolsState);
     add('Reasoning blocks', null, p.reasoning + ' found (' + p.reasoningOpen + ' open, ' + p.reasoningLive + ' thinking), fold ' + (document.documentElement.hasAttribute('data-dck-fold') ? 'on' : 'off'));
@@ -1368,7 +1396,7 @@
   function diagnosticsText() {
     const manifest = chrome.runtime && chrome.runtime.getManifest ? chrome.runtime.getManifest() : { version: '?' };
     const lines = ['DeepSeek Kit ' + manifest.version, 'Page: ' + location.pathname.replace(/[^/]+$/, '<id>'), 'Browser: ' + navigator.userAgent, ''];
-    diagnostics().forEach((r) => lines.push((r.ok === true ? '[ok]   ' : r.ok === false ? '[FAIL] ' : '[info] ') + r.label + ': ' + r.detail));
+    diagnostics().forEach((r) => lines.push((r.ok === true ? '[ok]   ' : r.ok === false ? '[FAIL] ' : r.warning ? '[warn] ' : '[info] ') + r.label + ': ' + r.detail));
     lines.push('', 'Recent events:');
     diag.events.forEach((e) => lines.push('  ' + e.t.toTimeString().slice(0, 8) + ' ' + e.msg));
     if (!diag.events.length) lines.push('  (none)');
@@ -1378,14 +1406,16 @@
   function renderDiagnostics(body) {
     const rows = diagnostics();
     const bad = rows.filter((r) => r.ok === false);
-    const rest = rows.filter((r) => r.ok !== false);
-    const dot = (r) => h('span', { class: 'dck-diagdot ' + (r.ok === true ? 'ok' : r.ok === false ? 'bad' : 'info') });
+    const warnings = rows.filter(r => r.ok !== false && r.warning);
+    const rest = rows.filter(r => r.ok !== false && !r.warning);
+    const dot = (r) => h('span', { class: 'dck-diagdot ' + (r.ok === true ? 'ok' : r.ok === false ? 'bad' : r.warning ? 'warn' : 'info') });
     const line = (r, compact) => h('div', { class: 'dck-diagrow' + (compact ? ' compact' : '') }, dot(r), h('div', { class: 'dck-grow' }, h('div', { class: 'dck-name' }, r.label), h('div', { class: 'dck-sub' }, r.detail)));
     const toggle = (label, open, flip) => h('button', { type: 'button', class: 'dck-diagtoggle' + (open ? ' open' : ''), 'aria-expanded': open ? 'true' : 'false', onclick: () => { flip(); render(); } }, icon('chev', 14), label);
     const card = h('div', { class: 'dck-diag' });
-    if (!bad.length) card.append(h('div', { class: 'dck-diagsum ok' }, dot({ ok: true }), 'Everything found')); // with problems, the section header already says how many
-    bad.forEach((r) => card.append(line(r, false)));
-    card.append(toggle((bad.length ? 'Other checks (' : 'All checks (') + rest.length + ')', ui.diagAll, () => { ui.diagAll = !ui.diagAll; }));
+    if (!bad.length && !warnings.length) card.append(h('div', { class: 'dck-diagsum ok' }, dot({ ok: true }), 'Everything found'));
+    bad.forEach(r => card.append(line(r, false)));
+    warnings.forEach(r => card.append(line(r, false)));
+    card.append(toggle((bad.length || warnings.length ? 'Other checks (' : 'All checks (') + rest.length + ')', ui.diagAll, () => { ui.diagAll = !ui.diagAll; }));
     if (ui.diagAll) rest.forEach((r) => card.append(line(r, true)));
     card.append(toggle('Recent events (' + diag.events.length + ')', ui.diagEvents, () => { ui.diagEvents = !ui.diagEvents; }));
     if (ui.diagEvents) {
@@ -1523,8 +1553,11 @@
       box.append(grid);
     }));
 
-    const problems = diagnostics().filter((r) => r.ok === false).length;
-    body.append(accordion('diag', 'Diagnostics', problems ? problems + (problems === 1 ? ' problem found' : ' problems found') : 'Everything found', (box) => renderDiagnostics(box)));
+    const checks = diagnostics();
+    const problems = checks.filter(r => r.ok === false).length;
+    const warnings = checks.filter(r => r.ok !== false && r.warning).length;
+    const summary = [problems ? problems + (problems === 1 ? ' problem found' : ' problems found') : '', warnings ? warnings + (warnings === 1 ? ' warning' : ' warnings') : ''].filter(Boolean).join(', ') || 'Everything found';
+    body.append(accordion('diag', 'Diagnostics', summary, (box) => renderDiagnostics(box)));
 
     const importInput = h('input', { type: 'file', accept: 'application/json', style: 'display:none', 'aria-label': 'Import file' });
     importInput.addEventListener('change', async () => {
@@ -2164,33 +2197,41 @@
   // ----- question forms (```ask blocks): answers go into the message box, or are sent straight away if you chose that
   function askLabel() { return settings.askAutoSend ? 'Send answers' : 'Add to message'; }
 
-  // Question cards whose answers were sent, remembered by their question text for as long as the page is open, so a
-  // card the site redraws comes back read-only with the answers still shown. Nothing is stored.
+  // Cache answers by card identity, and track immutable snapshots of inserted drafts.
   const askSent = new Map();
-  const askPending = new Set(); // cards whose answers sit in the message box, waiting to be sent
-  let askPoll = null;
-  function askMarkSent(text, answers) {
-    askSent.set(text, answers);
-    vis.list.forEach((s2) => { if (s2.kind === 'ask' && s2.ask && s2.text === text && !s2.ask.isSent()) { s2.ask.setAnswers(answers); s2.ask.markSent(true); } });
+  const askPending = new Map();
+  function askMarkSent(key, answers) {
+    askSent.set(key, answers);
+    vis.list.forEach(st => {
+      if (st.kind === 'ask' && st.askKey === key && st.ask) {
+        st.ask.setAnswers(answers);
+        st.ask.markSent(true);
+      }
+    });
   }
-  function askWatch(st) {
-    askPending.add(st);
-    if (askPoll) return;
-    askPoll = setInterval(() => {
-      const el = getComposer();
-      const emptied = !!el && !String(el.value || '').trim();
-      askPending.forEach((p) => {
-        if (!p.ask || !p.body.isConnected) { if (emptied && p.ask) askMarkSent(p.text, p.ask.answers()); else if (emptied && p.sentText) askMarkSent(p.text, p.sentAnswers); askPending.delete(p); return; }
-        p.sentText = p.text; p.sentAnswers = p.ask.answers();
-        if (emptied) { askMarkSent(p.text, p.sentAnswers); askPending.delete(p); }
-      });
-      if (!askPending.size) { clearInterval(askPoll); askPoll = null; }
-    }, 600);
+  function askWatch(entry) {
+    if (askPending.get(entry.key) === entry) return;
+    askPending.set(entry.key, entry);
+    logEvent('Question submission pending');
   }
+  document.addEventListener('input', e => {
+    const el = e.target;
+    if (!(el instanceof HTMLTextAreaElement)) return;
+    for (const [key, entry] of askPending) {
+      if (entry.el !== el || el.value.includes(entry.text)) continue;
+      if ([...sends].some(r => r.askEntries && r.askEntries.includes(entry))) continue;
+      askPending.delete(key);
+      logEvent('Question submission removed from draft');
+      const st = vis.list.find(card => card.askKey === key);
+      if (st && st.ask && !st.ask.isSent()) st.ask.note('Answers no longer in the message box');
+    }
+  }, true);
 
   function submitAsk(st, text) {
     const el = getComposer();
     if (!el) { toast('Message box not found'); st.ask.note('Message box not found'); return; }
+    const form = st.ask;
+    const entry = { key: st.askKey, path: location.pathname, el, text, answers: form.answers() };
     const cur = el.value || '';
     let next;
     if (st.added && cur.indexOf(st.added) >= 0) next = cur.replace(st.added, text); // answered again: replace our earlier answers
@@ -2203,23 +2244,26 @@
       st.ask.note('Added to your message - press Enter to send');
       toast('Answers added - press Enter to send');
       logEvent('Answers added to the message box');
-      askWatch(st); // once the box is emptied (you pressed Enter) the card turns read-only
+      askWatch(entry); // wait for a matching send intent
       return;
     }
     st.ask.lock(true);
     st.ask.note('Sending...');
+    logEvent('Question submission: automatic');
     // Enter goes through the Kit's own handler (count, due context); a 'review' means it put that context in the box.
     sendWithConfirmation(el, { reviewOnContext: true }).then((result) => {
-      if (result === 'sent') { askMarkSent(st.text, st.ask.answers()); logEvent('Answers sent'); }
-      else if (result === 'review') { st.ask.lock(false); st.ask.note('Context added - review it, then press Enter to send'); askWatch(st); }
-      else if (result === 'cancelled') { st.ask.lock(false); st.ask.note('Not sent: the message or the chat changed - your answers are in the message box'); logEvent('Answers not sent: draft or chat changed'); }
+      // Failed automatic sends can still be completed manually using the original snapshot.
+      if (result !== 'sent' && location.pathname === entry.path && el.isConnected && el.value.includes(entry.text)) askWatch(entry);
+      if (result === 'sent') { askMarkSent(entry.key, entry.answers); logEvent('Answers sent'); }
+      else if (result === 'review') { form.lock(false); form.note('Context added - review it, then press Enter to send'); askWatch(entry); }
+      else if (result === 'cancelled') { form.lock(false); form.note('Not sent: the message or the chat changed - your answers are in the message box'); logEvent('Answers not sent: draft or chat changed'); }
       else if (result === 'unconfirmed') {
-        st.ask.lock(false);
-        st.ask.note('Enter was accepted but the send was not confirmed - check the chat before trying again');
+        form.lock(false);
+        form.note('Enter was accepted but the send was not confirmed - check the chat before trying again');
         toast('Send not confirmed - check the chat before retrying');
         logEvent('Answers send not confirmed');
       }
-      else { st.ask.lock(false); st.ask.note('Could not send - your answers are in the message box'); toast('Could not send automatically - press Enter to send'); logEvent('Answers not sent'); }
+      else { form.lock(false); form.note('Could not send - your answers are in the message box'); toast('Could not send automatically - press Enter to send'); logEvent('Answers not sent'); }
     });
   }
 
@@ -2233,9 +2277,9 @@
     st.ask = null;
     const r = ASK ? ASK.parseAskSpec(st.text) : { ok: false, error: 'Question forms are not available.' };
     if (!r.ok) { st.body.append(h('div', { class: 'dck-visph' }, 'These questions could not be shown.')); visError(st, r.error); fillVisActions(st); return; }
-    st.ask = ASK.buildAsk(document, r.spec, { submitLabel: askLabel(), onSubmit: (text) => submitAsk(st, text), onAgain: () => { askSent.delete(st.text); askPending.delete(st); st.added = ''; } });
+    st.ask = ASK.buildAsk(document, r.spec, { submitLabel: askLabel(), onSubmit: (text) => submitAsk(st, text), onAgain: () => { askSent.delete(st.askKey); askPending.delete(st.askKey); st.added = ''; } });
     st.body.append(st.ask.el);
-    if (askSent.has(st.text)) { st.ask.setAnswers(askSent.get(st.text)); st.ask.markSent(true); }
+    if (askSent.has(st.askKey)) { st.ask.setAnswers(askSent.get(st.askKey)); st.ask.markSent(true); logEvent('Question answers restored after redraw'); }
     renderVisStatus(st);
     fillVisActions(st);
   }
@@ -2286,14 +2330,29 @@
       let st = vis.list.find((x) => x.pre === pre);
       if (!kind) { if (st) { dropVisCard(st); vis.list = vis.list.filter((x) => x !== st); } return; }
       const box = SITE.blockBox(pre);
+      if (st && st.kind !== kind) { dropVisCard(st); vis.list = vis.list.filter(x => x !== st); st = null; }
       if (!st) { st = makeVisCard(pre, box, kind); vis.list.push(st); }
       if (!st.card.isConnected || st.card.previousElementSibling !== box) box.after(st.card);
       if (!box.hasAttribute('data-dck-vis-src')) box.setAttribute('data-dck-vis-src', '');
       if (flipped) st.card.setAttribute('data-theme', dark ? 'dark' : 'light');
       const text = (pre.textContent || '').replace(/\n$/, '');
       if (text !== st.text) { st.text = text; st.changed = now; }
+      if (kind === 'ask') {
+        const key = JSON.stringify([SITE.questionBlockKey(pre, location.pathname), text]);
+        if (st.askKey !== key) { st.askKey = key; st.rendered = ''; st.ask = null; }
+      }
       const busy = SITE.blockBusy(pre) || now - st.changed < VIS_SETTLE || !text.trim();
-      if (busy) showVisPlaceholder(st); else renderVisCard(st);
+      if (busy) showVisPlaceholder(st);
+      else {
+        try { renderVisCard(st); }
+        catch (_) {
+          st.body.textContent = '';
+          st.ask = null; st.iframe = null; st.spec = null; st.shown = 'done';
+          st.rendered = st.kind === 'ask' ? st.text : st.text + '|' + (vis.dark ? 'd' : 'l');
+          visError(st, 'Invalid or unsupported visual data');
+          fillVisActions(st);
+        }
+      }
     });
   }
   const scheduleVisScan = batchBlocks(syncVisuals);
