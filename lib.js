@@ -99,10 +99,29 @@
   // now there is just a list, so a leftover single prompt becomes the first list entry.
   // Lists that came from storage or a hand-edited backup: keep only real objects and coerce the fields we read.
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  // Keep valid identities, including those referenced by drawer order. Repair missing, duplicate
+  // and reserved identities deterministically so older data has the same IDs in every tab.
+  const BUILTIN_PROMPT_IDS = new Set(['default', 'ask', 'visuals']);
+  function identifiedRows(list, kind, reserved = new Set()) {
+    const rows = (Array.isArray(list) ? list : []).filter(isObj);
+    const idOf = row => kind === 'memory'
+      ? (typeof row.id === 'string' && row.id.trim() ? row.id : '')
+      : (row.id && String(row.id).trim() ? String(row.id) : '');
+    const existing = new Set(rows.map(idOf).filter(Boolean));
+    const seen = new Set(reserved);
+    return rows.map((row, index) => {
+      let id = idOf(row);
+      if (!id || seen.has(id)) {
+        id = 'legacy-' + kind + '-' + index;
+        while (existing.has(id) || seen.has(id)) id += '-';
+      }
+      seen.add(id);
+      return { ...row, id };
+    });
+  }
   function cleanPrompts(list) {
-    return (Array.isArray(list) ? list : []).filter(isObj).map((p) => ({
+    return identifiedRows(list, 'prompt', BUILTIN_PROMPT_IDS).map((p) => ({
       ...p,
-      id: p.id ? String(p.id) : newId(),
       name: String(p.name == null ? '' : p.name),
       text: String(p.text == null ? '' : p.text),
       enabled: p.enabled === undefined ? true : !!p.enabled,
@@ -111,32 +130,21 @@
     }));
   }
   function cleanSnippets(list) {
-    return (Array.isArray(list) ? list : []).filter(isObj).map((x) => ({
+    return identifiedRows(list, 'snippet').map((x) => ({
       ...x,
-      id: x.id ? String(x.id) : newId(),
       name: String(x.name == null ? '' : x.name),
       text: String(x.text == null ? '' : x.text),
     }));
   }
   function cleanMemories(list) {
-    const rows = (Array.isArray(list) ? list : []).filter(isObj);
-    const existing = new Set(rows.filter(m => typeof m.id === 'string' && m.id.trim()).map(m => m.id));
-    const seen = new Set();
-    return rows.map((m, index) => {
-      let id = typeof m.id === 'string' && m.id.trim() ? m.id : '';
-      if (!id || seen.has(id)) {
-        id = 'legacy-memory-' + index;
-        while (existing.has(id) || seen.has(id)) id += '-';
-      }
-      seen.add(id);
-      return { ...m, id,
-        key: String(m.key == null ? '' : m.key),
-        value: String(m.value == null ? '' : m.value),
-        importance: m.importance === 'always' || m.importance === 'first' ? m.importance : 'called',
-        category: String(m.category == null ? '' : m.category),
-        enabled: m.enabled !== false,
-      };
-    });
+    return identifiedRows(list, 'memory').map((m) => ({
+      ...m,
+      key: String(m.key == null ? '' : m.key),
+      value: String(m.value == null ? '' : m.value),
+      importance: m.importance === 'always' || m.importance === 'first' ? m.importance : 'called',
+      category: String(m.category == null ? '' : m.category),
+      enabled: m.enabled !== false,
+    }));
   }
 
   // Validate all supplied data before migration or modification of state.
