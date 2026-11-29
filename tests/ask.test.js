@@ -6,6 +6,7 @@ const assert = require('assert');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'ask.js'), 'utf8');
 const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+dom.window.eval(fs.readFileSync(path.join(__dirname, '..', 'lib.js'), 'utf8'));
 dom.window.eval(src);
 const A = dom.window.DCK_ASK;
 const doc = dom.window.document;

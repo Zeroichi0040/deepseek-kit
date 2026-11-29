@@ -5,11 +5,11 @@
   'use strict';
 
   const {
-    BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanMemories, visualsPromptText, VARIABLES, migrateSettings, hasLegacyKeys, tokens, applyVariables, shouldInject,
+    BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanMemories, visualsPromptText, VARIABLES, migrateSettings, hasLegacyKeys, validateBackup, tokens, applyVariables, shouldInject,
     buildPrefix, summarize, describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList,
     cleanSnippetName, filterSnippets, searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,
-    langFromClass, detectBlock, suggestFilename, uniqueName, makeZip, MEMORY_GENERAL,
-    memoryUsage, groupMemories, cleanCategory, resolveCount, addCounts, pruneCounts, MARKER_START,
+    langFromClass, detectBlock, suggestFilename, uniqueName, makeZip,
+    memoryUsage, resolveCount, addCounts, pruneCounts, MARKER_START,
   } = globalThis.DCK_LIB;
   const SITE = globalThis.DCK_SITE;
   const VIS = globalThis.DCK_VIS;
@@ -160,7 +160,7 @@
   }
 
   function kitVersion() {
-    try { return chrome.runtime.getManifest().version; } catch (e) { return '0.4.1'; }
+    try { return chrome.runtime.getManifest().version; } catch (e) { return 'unknown'; }
   }
 
   function load() {
@@ -170,7 +170,7 @@
         fabPos = cleanFab(r.dck_fab);
         settings = migrateSettings(r.dck_settings);
         memories = cleanMemories(r.dck_memories);
-        let dirty = hasLegacyKeys(r.dck_settings) || (r.dck_settings && 'starterSeeded' in r.dck_settings);
+        const dirty = hasLegacyKeys(r.dck_settings);
         countGen = typeof r.dck_counts_gen === 'string' ? r.dck_counts_gen : '';
         counts = r.dck_counts && typeof r.dck_counts === 'object' && !Array.isArray(r.dck_counts) ? r.dck_counts : {};
         if (dirty) save(); // write the migrated shape back once
@@ -581,6 +581,8 @@
     z.style.bottom = Math.max(8, window.innerHeight - r.top + CHIP_GAP) + 'px';
   }
 
+  const codeRenderingOn = () => settings.codeTools !== false || !!settings.lineNumbers;
+  let lastRecoveryScan = 0;
   function refreshAll(force) {
     applyFold(); // cheap and idempotent: puts the attribute back if the site ever removes it
     const sum = currentSummary();
@@ -592,7 +594,13 @@
     }
     positionChips();
     placeZip();
-    if (visOn() || vis.list.length) syncVisuals(); // also ends the wait on a block that stopped changing
+    // Recover missed host mutations periodically; check only tracked visuals between scans.
+    const recover = force || Date.now() - lastRecoveryScan >= 2000;
+    if (recover) {
+      lastRecoveryScan = Date.now();
+      if (!force && codeRenderingOn()) syncAll();
+    }
+    if (visOn() || vis.list.length) syncVisuals(recover ? null : vis.list.map(st => st.pre));
     updateMemoryStatus();
   }
 
@@ -806,10 +814,17 @@
 
   function startObserver() {
     new MutationObserver((records) => {
-      if (settings.codeTools !== false || settings.lineNumbers) scheduleCodeScan();
+      const code = codeRenderingOn();
+      const visuals = visOn() || vis.list.length > 0;
+      if (code || visuals) {
+        const dirty = SITE.affectedCodeBlocks(records);
+        if (dirty.length) {
+          if (code) scheduleCodeScan(dirty);
+          if (visuals) scheduleVisScan(dirty);
+        }
+      }
       if (settings.collapseThinking) scheduleThinkScan();
       if (settings.enabled || tt.timer) scheduleThinkTimerScan();
-      if (visOn() || vis.list.length) scheduleVisScan();
       if (settings.showInjected !== false) return;
       const nodes = [];
       records.forEach((r) => {
@@ -1218,10 +1233,10 @@
         h('div', { class: 'dck-name' }, m.key, h('span', { class: 'dck-status ' + info.cls, 'data-mi': String(index) }, info.label)),
         h('div', { class: 'dck-sub clip' }, m.value),
         h('div', { class: 'dck-sub' }, m.importance === 'always' ? 'Always included' : m.importance === 'first' ? 'Included with the first message' : 'Included when mentioned')),
-      iconBtn('edit', 'Edit ' + m.key, () => { ui.editingMemory = index; render(); }));
+      iconBtn('edit', 'Edit ' + m.key, () => { ui.editingMemory = m.id; render(); }));
   }
 
-  function memoryEditor(m, index, creating = false) {
+  function memoryEditor(m, creating = false) {
     const key = h('input', { value: m.key, placeholder: 'Key', 'aria-label': 'Key' });
     const val = h('textarea', { value: m.value, placeholder: 'Value', 'aria-label': 'Value', rows: 3 });
     const cat = categorySelect('memory', m);
@@ -1250,7 +1265,7 @@
           },
         }, 'Save'),
         h('button', { type: 'button', class: 'dck-btn', onclick: () => { ui.editingMemory = null; render(); } }, 'Cancel'),
-        creating ? null : h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { memories.splice(index, 1); ui.editingMemory = null; commit(); render(); } }, 'Delete')));
+        creating ? null : h('button', { type: 'button', class: 'dck-btn danger push', onclick: () => { memories = memories.filter(note => note.id !== m.id); ui.editingMemory = null; commit(); render(); } }, 'Delete')));
   }
 
   function renderMemory(body) {
@@ -1515,24 +1530,25 @@
     importInput.addEventListener('change', async () => {
       try {
         const file = importInput.files[0];
+        if (!file) return;
         if (file.size > 5 * 1024 * 1024) throw new Error('too large');
-        const data = JSON.parse(await file.text());
-        if (!data || typeof data !== 'object') throw new Error('not a backup');
-        if (data.settings) settings = migrateSettings(data.settings);
-        if (Array.isArray(data.memories)) memories = cleanMemories(data.memories);
+        const data = validateBackup(JSON.parse(await file.text()));
+        const summary = [];
+        if (data.settings) summary.push('Settings, prompts (' + settings.prompts.length + ' → ' + data.settings.prompts.length + '), snippets (' + settings.snippets.length + ' → ' + data.settings.snippets.length + ')');
+        if (data.memories) summary.push('Memory notes (' + memories.length + ' → ' + data.memories.length + ')');
+        if (!window.confirm('Replace the following data with this backup?\n\n' + summary.join('\n') + '\n\nExport your current data first if you need a recovery copy.')) return;
+        if (data.settings) settings = data.settings;
+        if (data.memories) memories = data.memories;
         commit(); syncAll(); render(); toast('Imported');
       } catch (err) { toast('Invalid file'); }
-      importInput.value = ''; // so choosing the same file again still counts as a change
+      finally { importInput.value = ''; } // also reset after cancellation
     });
     body.append(accordion('data', 'Backup', 'Export or import your prompts, notes and snippets', (box) => {
       box.append(h('div', { class: 'dck-two' },
         h('button', {
           type: 'button', class: 'dck-btn',
           onclick: () => {
-            const blob = new Blob([JSON.stringify({ settings, memories }, null, 2)], { type: 'application/json' });
-            const a = h('a', { href: URL.createObjectURL(blob), download: 'deepseek-kit.json' });
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(a.href), 1000); // not at once: some browsers cancel the download
+            saveFile('deepseek-kit.json', JSON.stringify({ settings, memories }, null, 2), 'application/json');
           },
         }, icon('down'), 'Export'),
         h('button', { type: 'button', class: 'dck-btn', onclick: () => importInput.click() }, icon('up'), 'Import')),
@@ -1645,8 +1661,8 @@
       if (p || builtin) overlay(drawer, creating ? 'New prompt' : 'Edit prompt', promptEditor(p, builtin, creating), () => { ui.editingId = null; render(); });
     } else if (ui.tab === 'memory' && ui.editingMemory !== null) {
       const creating = ui.editingMemory === NEW_ITEM;
-      const m = creating ? { key: '', value: '', importance: 'called', enabled: true } : memories[ui.editingMemory];
-      if (m) overlay(drawer, creating ? 'New note' : 'Edit note', memoryEditor(m, ui.editingMemory, creating), () => { ui.editingMemory = null; render(); });
+      const m = creating ? { id: newId(), key: '', value: '', importance: 'called', enabled: true } : memories.find(note => note.id === ui.editingMemory);
+      if (m) overlay(drawer, creating ? 'New note' : 'Edit note', memoryEditor(m, creating), () => { ui.editingMemory = null; render(); });
     } else if (ui.tab === 'snippets' && ui.editingSnippetId !== null) {
       const creating = ui.editingSnippetId === NEW_ITEM;
       const item = creating ? { id: newId(), name: '', text: '' } : settings.snippets.find(x => x.id === ui.editingSnippetId);
@@ -1903,7 +1919,7 @@
 
   // What the site's Copy button looks like right now (its markup without the text). Ours are copies of it, so when it
   // changes (e.g. it is dimmed while a reply streams, then switches to normal) the copies are rebuilt to match.
-  function look(btn) { return btn.outerHTML.replace(/>[^<]*</g, '><'); }
+  const look = SITE.buttonAppearance;
 
   // Swaps the site's icon in our copy of the button for our own, at the same size, so the row stays evenly spaced.
   function setHeaderIcon(btn, name, src) {
@@ -1979,10 +1995,10 @@
   // Sets every block's folded state from one rule: a manual choice if there is one, otherwise the collapse settings,
   // and never folded while the person could not open it again. Because the state is computed, not remembered, turning a
   // setting (or Code block tools) off releases the blocks it folded and turning it back on folds them again.
-  function applyCollapse() {
+  function applyCollapse(pres = SITE.codeBlocks()) {
     const on = collapseOn();
     const limit = collapseLimit();
-    SITE.codeBlocks().forEach((pre) => {
+    pres.forEach((pre) => {
       let want = false;
       if (collapse.manual.has(pre)) want = collapse.manual.get(pre);
       else if (on) want = lineCount(pre) > limit;
@@ -1992,16 +2008,26 @@
   }
 
   // The one pass over the page's code blocks: collapse state first, so the buttons then say the right thing.
-  function syncAll() {
-    applyCollapse();
-    SITE.codeBlocks().forEach((pre) => {
+  function syncAll(pres = SITE.codeBlocks()) {
+    pres = pres.filter(pre => pre.isConnected);
+    applyCollapse(pres);
+    pres.forEach((pre) => {
       syncLines(pre);
       syncPreview(pre);
       if (settings.codeTools === false) removeHeaderButtons(pre); else syncHeader(pre);
     });
   }
 
-  const scheduleCodeScan = SITE.oncePerFrame(syncAll);
+  function batchBlocks(fn) {
+    const pending = new Set();
+    const flush = SITE.oncePerFrame(() => {
+      const pres = [...pending].filter(pre => pre.isConnected);
+      pending.clear();
+      fn(pres);
+    });
+    return (pres) => { pres.forEach(pre => pending.add(pre)); flush(); };
+  }
+  const scheduleCodeScan = batchBlocks(syncAll);
 
   // ---------- Visuals: charts and widgets drawn inline from ```chart and ```viz code blocks ----------
   // The model is asked (see the built-in Visuals prompt) to put a chart spec or a small HTML widget in a code block
@@ -2245,7 +2271,7 @@
     st.box.removeAttribute('data-dck-vis-open');
   }
 
-  function syncVisuals() {
+  function syncVisuals(pres = null) {
     const on = visOn();
     const dark = pageIsDark();
     const flipped = dark !== vis.dark;
@@ -2253,7 +2279,8 @@
     if (!on) { vis.list.forEach(dropVisCard); vis.list = []; return; }
     vis.list = vis.list.filter((st) => { if (st.pre.isConnected && st.box.isConnected) return true; st.card.remove(); return false; });
     const now = Date.now();
-    SITE.codeBlocks().forEach((pre) => {
+    const scan = flipped || pres === null ? SITE.codeBlocks() : pres;
+    scan.filter(pre => pre.isConnected).forEach((pre) => {
       let kind = VIS_LANGS[SITE.blockLang(pre)];
       if (kind && !kindOn(kind)) kind = null;
       let st = vis.list.find((x) => x.pre === pre);
@@ -2269,7 +2296,7 @@
       if (busy) showVisPlaceholder(st); else renderVisCard(st);
     });
   }
-  const scheduleVisScan = SITE.oncePerFrame(syncVisuals);
+  const scheduleVisScan = batchBlocks(syncVisuals);
 
   window.addEventListener('message', (e) => {
     const d = e.data;
@@ -2359,7 +2386,7 @@
   }
 
   function mount() {
-    applyFold(); // first thing, so reasoning blocks are folded before the page measures them
+    applyFold(); // apply as soon as the extension mounts (document_idle)
     if (document.getElementById('dck-fab')) return;
     const drawer = h('div', { id: 'dck-drawer' });
     ui.drawer = drawer;

@@ -500,7 +500,8 @@ async function boot(stored, memories) {
     assert.ok(Array.from(q('select[aria-label="When to include"]').options).some(o => o.value === 'first'), 'new editor offers First message');
     q('select[aria-label="When to include"]').value = 'called';
     a.btn('Save').click();
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(a.saved.dck_memories)), [{ key: 'my city', value: 'Sample City', importance: 'called', category: 'About me', enabled: true }]);
+    assert.ok(a.saved.dck_memories[0].id, 'new notes get a stable id');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(a.saved.dck_memories.map(({ id, ...note }) => note))), [{ key: 'my city', value: 'Sample City', importance: 'called', category: 'About me', enabled: true }]);
     assert.ok(!q('.dck-item-overlay'), 'saving closes the note editor');
     assert.ok(a.text().includes('my city') && a.text().includes('About me') && a.text().includes('Included when mentioned'));
     assert.ok(a.text().includes('Not mentioned'), 'status idle: ' + a.text());
@@ -716,6 +717,48 @@ async function boot(stored, memories) {
     const ver = JSON.parse(read('manifest.json')).version;
     assert.ok(readme.indexOf('**Current version:** ' + ver) !== -1, 'README shows the manifest version');
     console.log('ok  settings wording and README version');
+  }
+
+  // Backup import through the actual drawer handler, with a simulated file picker.
+  {
+    const original = { enabled: true, prompts: [{ id: 'p', name: 'Original', text: 'keep' }], snippets: [{ id: 's', name: 'original', text: 'keep' }] };
+    const a = await boot(original, [{ id: 'm', key: 'original', value: 'keep' }]);
+    a.doc.getElementById('dck-fab').click();
+    a.tab('Settings').click();
+    Array.from(a.drawer.querySelectorAll('.dck-acchead')).find(b => b.textContent.includes('Backup')).click();
+    let confirmations = 0;
+    let approve = false;
+    a.w.confirm = () => { confirmations++; return approve; };
+    const select = async (data) => {
+      const input = a.drawer.querySelector('input[aria-label="Import file"]');
+      assert.ok(input, 'import input exists');
+      const json = JSON.stringify(data);
+      Object.defineProperty(input, 'files', { configurable: true, value: [{ size: json.length, text: async () => json }] });
+      // JSDOM does not implement File.text or a real chooser; emulate its selected filename.
+      Object.defineProperty(input, 'value', { configurable: true, writable: true, value: 'fake-backup.json' });
+      input.dispatchEvent(new a.w.Event('change', { bubbles: true }));
+      await sleep(50);
+      assert.equal(input.value, '', 'file input reset even on cancellation/error');
+    };
+    const backup = { memories: [{ key: 'replacement', value: 'new' }] };
+    await select({ settings: { enabled: 'invalid' }, memories: [] });
+    assert.equal(confirmations, 0, 'invalid backup never prompts');
+    assert.ok(!a.saved.dck_settings, 'invalid backup never writes');
+    await select(backup);
+    assert.equal(confirmations, 1, 'valid backup prompts');
+    assert.ok(!a.saved.dck_settings, 'cancelled backup never writes');
+    approve = true;
+    await select(backup); // same selection after cancellation
+    assert.equal(confirmations, 2);
+    assert.equal(a.saved.dck_memories[0].key, 'replacement');
+    assert.equal(a.saved.dck_settings.prompts[0].text, 'keep');
+    assert.equal(a.saved.dck_settings.snippets[0].text, 'keep');
+    assert.equal(a.saved.dck_settings.enabled, true);
+    await select({ settings: { enabled: false, prompts: [{ name: 'New', text: 'new' }] } });
+    assert.equal(a.saved.dck_settings.enabled, false);
+    assert.equal(a.saved.dck_settings.prompts[0].text, 'new');
+    assert.equal(a.saved.dck_memories[0].key, 'replacement', 'settings-only import preserves memory');
+    console.log('ok  backup validation, cancellation, retry, and section replacement');
   }
 
   console.log('\nall smoke tests passed');

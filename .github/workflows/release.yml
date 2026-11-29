@@ -13,10 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out tagged source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -56,12 +56,7 @@ jobs:
       - name: Build installable extension ZIP
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          PACKAGE_DIR="dist/DeepSeek-Kit-${VERSION}"
-          mkdir -p "${PACKAGE_DIR}"
-          cp manifest.json lib.js site.js visuals.js markdown.js ask.js content.js content.css README.md LICENSE "${PACKAGE_DIR}/"
-          (cd dist && zip -qr "DeepSeek-Kit-${VERSION}.zip" "DeepSeek-Kit-${VERSION}")
-          unzip -l "dist/DeepSeek-Kit-${VERSION}.zip"
+          python3 scripts/package-extension.py
 
       - name: Publish GitHub Release
         env:
@@ -73,6 +68,9 @@ jobs:
           if gh release view "${TAG}" >/dev/null 2>&1; then
             # A draft may already exist because the tag was created from the Releases page.
             gh release upload "${TAG}" "${ASSET}" --clobber
+            if [ "$(gh release view "${TAG}" --json isDraft --jq .isDraft)" = true ]; then
+              gh release edit "${TAG}" --draft=false
+            fi
           else
             gh release create "${TAG}" "${ASSET}" \
               --verify-tag \

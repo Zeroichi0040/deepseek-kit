@@ -92,17 +92,36 @@
   const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
   function newId() {
-    return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    return typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
   }
 
   // Normalizes stored settings. Older versions had a single "systemPrompt" plus a multi-prompt switch;
   // now there is just a list, so a leftover single prompt becomes the first list entry.
   // Lists that came from storage or a hand-edited backup: keep only real objects and coerce the fields we read.
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  // Keep valid identities, including those referenced by drawer order. Repair missing, duplicate
+  // and reserved identities deterministically so older data has the same IDs in every tab.
+  const BUILTIN_PROMPT_IDS = new Set(['default', 'ask', 'visuals']);
+  function identifiedRows(list, kind, reserved = new Set()) {
+    const rows = (Array.isArray(list) ? list : []).filter(isObj);
+    const idOf = row => kind === 'memory'
+      ? (typeof row.id === 'string' && row.id.trim() ? row.id : '')
+      : (row.id && String(row.id).trim() ? String(row.id) : '');
+    const existing = new Set(rows.map(idOf).filter(Boolean));
+    const seen = new Set(reserved);
+    return rows.map((row, index) => {
+      let id = idOf(row);
+      if (!id || seen.has(id)) {
+        id = 'legacy-' + kind + '-' + index;
+        while (existing.has(id) || seen.has(id)) id += '-';
+      }
+      seen.add(id);
+      return { ...row, id };
+    });
+  }
   function cleanPrompts(list) {
-    return (Array.isArray(list) ? list : []).filter(isObj).map((p) => ({
+    return identifiedRows(list, 'prompt', BUILTIN_PROMPT_IDS).map((p) => ({
       ...p,
-      id: p.id ? String(p.id) : newId(),
       name: String(p.name == null ? '' : p.name),
       text: String(p.text == null ? '' : p.text),
       enabled: p.enabled === undefined ? true : !!p.enabled,
@@ -111,15 +130,14 @@
     }));
   }
   function cleanSnippets(list) {
-    return (Array.isArray(list) ? list : []).filter(isObj).map((x) => ({
+    return identifiedRows(list, 'snippet').map((x) => ({
       ...x,
-      id: x.id ? String(x.id) : newId(),
       name: String(x.name == null ? '' : x.name),
       text: String(x.text == null ? '' : x.text),
     }));
   }
   function cleanMemories(list) {
-    return (Array.isArray(list) ? list : []).filter(isObj).map((m) => ({
+    return identifiedRows(list, 'memory').map((m) => ({
       ...m,
       key: String(m.key == null ? '' : m.key),
       value: String(m.value == null ? '' : m.value),
@@ -127,6 +145,44 @@
       category: String(m.category == null ? '' : m.category),
       enabled: m.enabled !== false,
     }));
+  }
+
+  // Validate all supplied data before migration or modification of state.
+  // Legacy partial backups are accepted; omitted top-level sections remain untouched.
+  function validateBackup(data) {
+    const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    const fail = () => { throw new Error('Invalid backup'); };
+    if (!isObj(data) || (!has(data, 'settings') && !has(data, 'memories'))) fail();
+    const out = {};
+    const records = (list, fields) => Array.isArray(list) && list.every(row => isObj(row) &&
+      fields.every(k => typeof row[k] === 'string') &&
+      (!has(row, 'enabled') || typeof row.enabled === 'boolean') &&
+      (!has(row, 'category') || typeof row.category === 'string') &&
+      (!has(row, 'id') || typeof row.id === 'string'));
+    if (has(data, 'settings')) {
+      const s = data.settings;
+      if (!isObj(s) || !Object.keys(s).some(k => has(DEFAULTS, k) || hasLegacyKeys({ [k]: true }) || k === 'drawerOrganization')) fail();
+      for (const [k, type] of Object.entries({ systemPrompt: 'string', mode: 'string', everyN: 'number', multiPrompt: 'boolean', askEnabled: 'boolean', starterSeeded: 'boolean', chipsInline: 'boolean' })) {
+        if (has(s, k) && typeof s[k] !== type) fail();
+      }
+      for (const k of Object.keys(DEFAULTS)) {
+        if (!has(s, k)) continue;
+        const v = s[k], expected = DEFAULTS[k];
+        if (Array.isArray(expected)) {
+          if (!records(v, ['name', 'text'])) fail();
+          if (k === 'prompts' && v.some(row => (has(row, 'schedule') && !['first','always','every'].includes(row.schedule)) ||
+            (has(row, 'everyN') && (!Number.isInteger(row.everyN) || row.everyN < 1)))) fail();
+        } else if (typeof v !== typeof expected || (typeof v === 'number' && !Number.isFinite(v))) fail();
+      }
+      if (has(s, 'drawerOrganization') && (!isObj(s.drawerOrganization) || Object.values(s.drawerOrganization).some(entry =>
+        !isObj(entry) || Object.values(entry).some(value => !Array.isArray(value) || value.some(x => typeof x !== 'string'))))) fail();
+      out.settings = migrateSettings(s);
+    }
+    if (has(data, 'memories')) {
+      if (!records(data.memories, ['key','value']) || data.memories.some(m => has(m, 'importance') && !['always','first','called'].includes(m.importance))) fail();
+      out.memories = cleanMemories(data.memories);
+    }
+    return out;
   }
 
   // Drawer-only metadata: never used by context generation or snippet matching.
@@ -170,7 +226,7 @@
   }
 
   function hasLegacyKeys(raw) {
-    return !!raw && ('systemPrompt' in raw || 'multiPrompt' in raw || 'mode' in raw || 'everyN' in raw || 'askEnabled' in raw);
+    return isObj(raw) && ['systemPrompt', 'multiPrompt', 'mode', 'everyN', 'askEnabled', 'starterSeeded', 'chipsInline'].some(k => Object.prototype.hasOwnProperty.call(raw, k));
   }
 
   // Words are runs of letters, digits and combining marks in any script. (The old class, \u00c0-\uffff, also held
@@ -453,7 +509,8 @@
 
   // Removes the inserted block (used to hide it in the chat view when "show inserted context" is off).
   function stripContext(text) {
-    return String(text || '').replace(/\[DeepSeek Kit\][\s\S]*?\[End of Instructions\]\s*/, '');
+    const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return String(text || '').replace(new RegExp(escape(MARKER_START) + '[\\s\\S]*?' + escape(MARKER_END) + '\\s*'), '');
   }
 
   // "/foo" (and nothing else) in the message box opens the snippet picker.
@@ -744,8 +801,38 @@
     return Math.max(0, Math.floor((Number(ms) || 0) / 1000)) + 's';
   }
 
+  // Tolerate fences, prose and trailing commas without changing quoted strings.
+  function looseJson(text, objectOnly = false) {
+    const raw = String(text == null ? '' : text).trim().replace(/^\x60\x60\x60[a-z]*\s*/i, '').replace(/\x60\x60\x60\s*$/, '').trim();
+    const tidy = (s) => {
+      let out = '', quoted = false, escaped = false;
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (quoted) {
+          out += c;
+          if (escaped) escaped = false;
+          else if (c === '\\') escaped = true;
+          else if (c === '"') quoted = false;
+        } else if (c === '"') { quoted = true; out += c; }
+        else if (c !== ',' || !/^\s*[}\]]/.test(s.slice(i + 1))) out += c;
+      }
+      return out;
+    };
+    const parse = (s) => { try { return { value: JSON.parse(s) }; } catch (_) { return null; } };
+    let result = parse(raw) || parse(tidy(raw));
+    if (result) return result.value;
+    const starts = (objectOnly ? ['{'] : ['{', '[']).map(c => raw.indexOf(c)).filter(i => i >= 0);
+    const end = objectOnly ? raw.lastIndexOf('}') : Math.max(raw.lastIndexOf('}'), raw.lastIndexOf(']'));
+    if (starts.length && end > Math.min(...starts)) {
+      const candidate = raw.slice(Math.min(...starts), end + 1);
+      result = parse(candidate) || parse(tidy(candidate));
+      if (result) return result.value;
+    }
+    return undefined;
+  }
+
   const core = {
-    formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, tokens, selectMemories,
+    looseJson, formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, validateBackup, tokens, selectMemories,
     scheduleDue, applyVariables, promptEntries, shouldInject, activePrompts, buildPrefix, estimateTokens, summarize,
     describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList, cleanSnippetName, filterSnippets,
     searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,

@@ -1,7 +1,8 @@
 // One command for everything: node tests/run.js  (or: npm test)
 const { spawnSync } = require('child_process');
 const path = require('path');
-const files = ['logic.test.js', 'site.test.js', 'visuals.test.js', 'markdown.test.js', 'ask.test.js', 'ui.test.js', 'hardening.test.js', 'refresh.test.js', ...(process.argv.includes('--unit') ? [] : ['e2e.test.js'])];
+const files = require('node:fs').readdirSync(__dirname).filter(f => f.endsWith('.test.js') && f !== 'e2e.test.js').sort();
+if (!process.argv.includes('--unit')) files.push('e2e.test.js');
 let failed = [];
 for (const f of files) {
   console.log('\n=== ' + f);
