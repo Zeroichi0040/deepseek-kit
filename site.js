@@ -93,32 +93,40 @@
   // chosen; otherwise the right-most one is taken (the send button sits at the right end of the toolbar).
   // strict: only a recognized Send icon, name or type=submit, never the right-most guess. Used to
   // decide whether a click was a send, where guessing wrong would act on an unrelated toolbar click.
-  function sendButton(el, strict) {
-    let node = el;
+  // Resolve the action and its confidence in one place, so Diagnostics and send
+  // handling cannot disagree. A fallback is usable only by non-strict callers.
+  function sendControl(el, strict) {
+    let node = el, blocked = '';
+    const result = (state, button = null, method = '') => ({ state, button, method });
+    const enabled = b => b.getAttribute('aria-disabled') !== 'true' && !b.disabled && !b.hasAttribute('disabled') && !b.classList.contains('ds-button--disabled');
+    const namedSend = b => !NOT_SEND.test(nameOf(b)) && (IS_SEND.test(nameOf(b)) || b.getAttribute('type') === 'submit');
     for (let i = 0; i < 6 && node && node.parentElement; i++) {
       node = node.parentElement;
       const all = Array.from(node.querySelectorAll('[role="button"], button')).filter(
         b => !b.closest(OURS) && b.querySelector('svg')
       );
-      const enabled = b => b.getAttribute('aria-disabled') !== 'true' && !b.disabled && !b.hasAttribute('disabled') && !b.classList.contains('ds-button--disabled');
       const known = all.filter(b => composerAction(b) === 'send');
-      if (known.length) return known.filter(enabled).at(-1) || null;
-      // A generating composer has a Stop icon, not a Send button. Never fall
-      // back to another toolbar button when that action is present.
-      if (all.some(b => composerAction(b) === 'stop')) return null;
-      const btns = all.filter(enabled);
-      if (!btns.length) continue;
-      const named = btns.filter(b => !NOT_SEND.test(nameOf(b)) && (IS_SEND.test(nameOf(b)) || b.getAttribute('type') === 'submit'));
-      if (named.length) return named[named.length - 1];
-      if (strict || all.some(b => composerAction(b) === 'unknown')) continue;
-      const rest = btns.filter((b) => !NOT_SEND.test(nameOf(b)));
+      if (known.length) {
+        const button = known.filter(enabled).at(-1);
+        return button ? result('ready', button, 'icon') : result('disabled', null, 'icon');
+      }
+      if (all.some(b => composerAction(b) === 'stop')) return result('stop', null, 'icon');
+      const named = all.filter(b => namedSend(b) && enabled(b));
+      if (named.length) return result('ready', named.at(-1), 'label');
+      if (all.some(b => composerAction(b) === 'unknown')) { blocked = 'unknown'; continue; }
+      if (all.some(b => namedSend(b) && !enabled(b)) && !blocked) blocked = 'disabled';
+      if (strict) continue;
+      const rest = all.filter(b => enabled(b) && !NOT_SEND.test(nameOf(b)));
       if (!rest.length) continue;
       let best = rest[rest.length - 1];
-      rest.forEach((b) => { if (b.getBoundingClientRect().right > best.getBoundingClientRect().right + 1) best = b; });
-      return best;
+      rest.forEach(b => { if (b.getBoundingClientRect().right > best.getBoundingClientRect().right + 1) best = b; });
+      return result('fallback', best, 'position');
     }
-    return null;
+    return result(blocked || 'missing');
   }
+
+  function sendButton(el, strict) { return sendControl(el, strict).button; }
+
 
   // The rounded box that visually holds the message input (it wraps the textarea in padding and a toolbar).
   // Null when no such box is found.
@@ -281,12 +289,18 @@
     const pres = codeBlocks();
     const headed = pres.filter((p) => !!copyButton(p)).length;
     const blocks = reasoningBlocks();
+    const strictSend = sendControl(el, true);
+    const fallback = sendControl(el, false);
+    const control = strictSend.state === 'ready' || strictSend.state === 'stop' || strictSend.state === 'disabled' || strictSend.state === 'unknown' ? strictSend : fallback;
     return {
       composer: !!el,
       composerTag: el ? el.tagName.toLowerCase() : '',
       box: !!box,
       boxWidth: box ? Math.round(box.getBoundingClientRect().width) : 0,
-      send: !!(el && sendButton(el)),
+      send: !!fallback.button,
+      sendState: control.state,
+      sendMethod: control.method,
+      sendFallback: fallback.state === 'fallback',
       pills: pills.length,
       codeBlocks: pres.length,
       codeHeaders: headed,
@@ -322,7 +336,7 @@
     return !!message && !message.querySelector('.ds-markdown, .ds-think-content, textarea');
   }
 
-  const api = { questionBlockKey, userMessageText,
+  const api = { questionBlockKey, userMessageText, sendControl,
     BLOCK_SEL, oncePerFrame, textNodes, findByText, firstText, composer, chatMessages, sendButton, composerBox, toolbarPills,
     buttonAppearance, copyButton, codeBlocks, affectedCodeBlocks, blockBox, blockLang, blockBusy, reasoningBlocks, blockOfHeader, blockKey, blockIsOpen, blockLabel, blockLive, blockThoughtLength, probe,
   };

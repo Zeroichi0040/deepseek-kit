@@ -101,12 +101,26 @@ const ok = (m) => console.log('ok  ' + m);
     const send = a.doc.querySelector('.ds-button');
     assert.strictEqual(a.SITE.sendButton(a.SITE.composer(), true), send, 'strict finder recognizes actual unlabeled Send');
     assert.strictEqual(a.SITE.sendButton(a.SITE.composer()), send, 'known Send wins over other unlabeled icons');
+    assert.strictEqual(a.SITE.probe().sendState, 'ready');
+    assert.strictEqual(a.SITE.probe().sendMethod, 'icon');
     send.setAttribute('aria-disabled', 'true');
     assert.strictEqual(a.SITE.sendButton(a.SITE.composer()), null, 'disabled Send never falls back to another icon');
+    assert.strictEqual(a.SITE.probe().sendState, 'disabled');
     const b = mk(fx('stop-button.html'));
     assert.strictEqual(b.SITE.sendButton(b.SITE.composer(), true), null, 'Stop is not a Send intent');
     assert.strictEqual(b.SITE.sendButton(b.SITE.composer()), null, 'automatic fallback never clicks Stop or a neighboring icon');
-    ok('live composer Send/Stop markup is recognized safely');
+    assert.strictEqual(b.SITE.probe().sendState, 'stop');
+    const fallback = mk('<div role="button"><svg></svg></div>');
+    assert.strictEqual(fallback.SITE.probe().sendState, 'fallback');
+    assert.strictEqual(fallback.SITE.probe().sendFallback, true);
+    const unknown = mk(fx('send-button.html'));
+    unknown.doc.querySelector('.ds-button path').setAttribute('d', 'M0 0');
+    assert.strictEqual(unknown.SITE.probe().sendState, 'unknown');
+    const missing = page('<textarea></textarea>');
+    assert.strictEqual(missing.SITE.probe().sendState, 'missing');
+    const named = page('<div><textarea></textarea><button aria-label="Send"><svg></svg></button></div>');
+    assert.strictEqual(named.SITE.probe().sendMethod, 'label');
+    ok('live composer Send/Stop markup and diagnostic states are recognized safely');
   }
   // block language and box, also after our own header buttons were added
   {

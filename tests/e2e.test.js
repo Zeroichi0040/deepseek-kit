@@ -50,7 +50,7 @@ const noHeader = '<pre id="nohead" style="margin:12px 0;padding:12px">plain bloc
 
 async function codeBlocks() {
   const ctx = await launch(1000, 900);
-  const p = await open(ctx, `<body style="background:#111;color:#eee;width:560px">${blk('html', '&lt;h1&gt;Hi&lt;/h1&gt;')}${blk('python', long)}${plainBlk('python', 'print(1)')}${noHeader}<div style="position:fixed;left:200px;right:200px;bottom:30px;height:90px;border-radius:20px;background:#2b2b2e"><textarea style="width:90%"></textarea></div></body>`);
+  const p = await open(ctx, `<body style="background:#111;color:#eee;width:560px">${blk('html', '&lt;h1&gt;Hi&lt;/h1&gt;')}${blk('python', long)}${plainBlk('python', 'print(1)')}${noHeader}<div style="position:fixed;left:200px;right:200px;bottom:30px;height:90px;border-radius:20px;background:#2b2b2e"><textarea style="width:90%"></textarea><div role="button" aria-label="Send"><svg></svg></div></div></body>`);
   await p.waitForSelector('[data-dck-act]');
   const acts = () => p.evaluate(() => Array.from(document.querySelectorAll('.cb')).map((cb) => Array.from(cb.querySelectorAll('.acts > div')).map((n) => n.textContent.trim()).join(',')));
   assert.deepStrictEqual(await acts(), ['+ ZIP,Copy,Download', 'Expand (30 lines),+ ZIP,Copy,Download', '+ ZIP,Copy,Download']);
@@ -229,7 +229,7 @@ function fence(lang, code, busy) {
 const CHART = JSON.stringify({ type: 'bar', title: 'Monthly API usage', subtitle: 'Calls in thousands', labels: ['Jan', 'Feb', 'Mar'], series: [{ name: 'Calls', values: [12, 19, 15] }] }, null, 1);
 const WIDGET = '<div class="v-card"><div class="v-title">Counter</div><button id="inc">Add</button> <span id="n" class="v-stat">0</span> <button id="self">Navigate frame</button><div style="height:300px"></div></div>\n<script>var n=0;document.getElementById("inc").onclick=function(){n++;document.getElementById("n").textContent=n};document.getElementById("self").onclick=function(){window.location.href="about:blank"}</script>';
 const BROKEN = '<div>x</div><script>throw new Error("boom")</script>';
-const visPage = (inner, bg) => `<body style="background:${bg || '#151517'};color:#eee;margin:0"><div style="width:700px;padding:20px">${inner}</div><div style="border-radius:20px;background:#2b2b2e;padding:16px;width:700px;margin:20px"><textarea style="width:100%"></textarea></div></body>`;
+const visPage = (inner, bg) => `<body style="background:${bg || '#151517'};color:#eee;margin:0"><div style="width:700px;padding:20px">${inner}</div><div style="border-radius:20px;background:#2b2b2e;padding:16px;width:700px;margin:20px"><textarea style="width:100%"></textarea><div role="button" aria-label="Send"><svg></svg></div></div></body>`;
 
 async function visuals() {
   const ctx = await launch(1000, 900);
@@ -654,6 +654,16 @@ async function askForms() {
   assert.strictEqual(await p.evaluate(() => window.__sent.length), 1, 'the click sent exactly once');
   assert.ok(!(await p.evaluate(() => window.__sent[0])).includes('edited after context review'));
   ok('actual DeepSeek Send icon confirms the original submitted snapshot');
+  await settingsTab(p, 'Diagnostics');
+  await allChecks(p);
+  const report = await p.locator('#dck-drawer').innerText();
+  assert.ok(report.includes('recognized (Send icon)'), report);
+  assert.ok(report.includes('0 pending submission(s)'), report);
+  await p.locator('.dck-diagtoggle').nth(1).click();
+  const events = await p.locator('#dck-drawer').innerText();
+  assert.ok(events.includes('Send intent: mouse/button') && events.includes('Question submissions confirmed: 1'), events);
+  assert.ok(!events.includes('edited after context review'), 'diagnostics must not contain answer text');
+  await close(p);
 
   // ... and with nothing due it goes out on Enter
   await p.goto('https://chat.deepseek.com/a/chat/s/1'); // an existing chat: nothing is due, so Enter just sends

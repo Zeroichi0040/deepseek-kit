@@ -174,6 +174,16 @@ async function boot(stored, memories) {
     a.drawer.querySelectorAll('.dck-diagtoggle')[1].click();
     assert.ok(a.text().includes('Nothing yet this session') || a.drawer.querySelectorAll('.dck-diagevent').length > 0, 'events open on request');
     assert.ok(a.btn('Copy report') && a.btn('Refresh'));
+    const row = () => Array.from(a.drawer.querySelectorAll('.dck-diagrow')).find(x => x.querySelector('.dck-name').textContent === 'Send button');
+    const action = a.doc.getElementById('send');
+    assert.ok(row().textContent.includes('recognized (button label/type)'));
+    action.id = 'anonymous';
+    a.btn('Refresh').click();
+    assert.ok(row().textContent.includes('unverified') && row().querySelector('.dck-diagdot.warn'), 'fallback is a visible warning');
+    action.setAttribute('aria-label', 'Send');
+    action.setAttribute('aria-disabled', 'true');
+    a.btn('Refresh').click();
+    assert.ok(row().textContent.includes('disabled'), 'disabled state is reported');
     console.log('ok  compact Diagnostics');
   }
 
