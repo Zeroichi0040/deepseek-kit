@@ -581,6 +581,7 @@
     z.style.bottom = Math.max(8, window.innerHeight - r.top + CHIP_GAP) + 'px';
   }
 
+  let lastRecoveryScan = 0;
   function refreshAll(force) {
     applyFold(); // cheap and idempotent: puts the attribute back if the site ever removes it
     const sum = currentSummary();
@@ -592,7 +593,13 @@
     }
     positionChips();
     placeZip();
-    if (visOn() || vis.list.length) syncVisuals(); // also ends the wait on a block that stopped changing
+    // Recover missed host mutations periodically; check only tracked visuals between scans.
+    const recover = force || Date.now() - lastRecoveryScan >= 2000;
+    if (recover) {
+      lastRecoveryScan = Date.now();
+      if (!force) syncAll();
+    }
+    if (visOn() || vis.list.length) syncVisuals(recover ? null : vis.list.map(st => st.pre));
     updateMemoryStatus();
   }
 
@@ -806,10 +813,11 @@
 
   function startObserver() {
     new MutationObserver((records) => {
-      if (settings.codeTools !== false || settings.lineNumbers) scheduleCodeScan();
+      const dirty = SITE.affectedCodeBlocks(records);
+      if (dirty.length) scheduleCodeScan(dirty);
       if (settings.collapseThinking) scheduleThinkScan();
       if (settings.enabled || tt.timer) scheduleThinkTimerScan();
-      if (visOn() || vis.list.length) scheduleVisScan();
+      if ((visOn() || vis.list.length) && dirty.length) scheduleVisScan(dirty);
       if (settings.showInjected !== false) return;
       const nodes = [];
       records.forEach((r) => {
@@ -1903,7 +1911,7 @@
 
   // What the site's Copy button looks like right now (its markup without the text). Ours are copies of it, so when it
   // changes (e.g. it is dimmed while a reply streams, then switches to normal) the copies are rebuilt to match.
-  function look(btn) { return btn.outerHTML.replace(/>[^<]*</g, '><'); }
+  const look = SITE.buttonAppearance;
 
   // Swaps the site's icon in our copy of the button for our own, at the same size, so the row stays evenly spaced.
   function setHeaderIcon(btn, name, src) {
@@ -1979,10 +1987,10 @@
   // Sets every block's folded state from one rule: a manual choice if there is one, otherwise the collapse settings,
   // and never folded while the person could not open it again. Because the state is computed, not remembered, turning a
   // setting (or Code block tools) off releases the blocks it folded and turning it back on folds them again.
-  function applyCollapse() {
+  function applyCollapse(pres = SITE.codeBlocks()) {
     const on = collapseOn();
     const limit = collapseLimit();
-    SITE.codeBlocks().forEach((pre) => {
+    pres.forEach((pre) => {
       let want = false;
       if (collapse.manual.has(pre)) want = collapse.manual.get(pre);
       else if (on) want = lineCount(pre) > limit;
@@ -1992,16 +2000,26 @@
   }
 
   // The one pass over the page's code blocks: collapse state first, so the buttons then say the right thing.
-  function syncAll() {
-    applyCollapse();
-    SITE.codeBlocks().forEach((pre) => {
+  function syncAll(pres = SITE.codeBlocks()) {
+    pres = pres.filter(pre => pre.isConnected);
+    applyCollapse(pres);
+    pres.forEach((pre) => {
       syncLines(pre);
       syncPreview(pre);
       if (settings.codeTools === false) removeHeaderButtons(pre); else syncHeader(pre);
     });
   }
 
-  const scheduleCodeScan = SITE.oncePerFrame(syncAll);
+  function batchBlocks(fn) {
+    const pending = new Set();
+    const flush = SITE.oncePerFrame(() => {
+      const pres = [...pending].filter(pre => pre.isConnected);
+      pending.clear();
+      fn(pres);
+    });
+    return (pres) => { pres.forEach(pre => pending.add(pre)); flush(); };
+  }
+  const scheduleCodeScan = batchBlocks(syncAll);
 
   // ---------- Visuals: charts and widgets drawn inline from ```chart and ```viz code blocks ----------
   // The model is asked (see the built-in Visuals prompt) to put a chart spec or a small HTML widget in a code block
@@ -2245,7 +2263,7 @@
     st.box.removeAttribute('data-dck-vis-open');
   }
 
-  function syncVisuals() {
+  function syncVisuals(pres = null) {
     const on = visOn();
     const dark = pageIsDark();
     const flipped = dark !== vis.dark;
@@ -2253,7 +2271,8 @@
     if (!on) { vis.list.forEach(dropVisCard); vis.list = []; return; }
     vis.list = vis.list.filter((st) => { if (st.pre.isConnected && st.box.isConnected) return true; st.card.remove(); return false; });
     const now = Date.now();
-    SITE.codeBlocks().forEach((pre) => {
+    const scan = flipped || pres === null ? SITE.codeBlocks() : pres;
+    scan.filter(pre => pre.isConnected).forEach((pre) => {
       let kind = VIS_LANGS[SITE.blockLang(pre)];
       if (kind && !kindOn(kind)) kind = null;
       let st = vis.list.find((x) => x.pre === pre);
@@ -2269,7 +2288,7 @@
       if (busy) showVisPlaceholder(st); else renderVisCard(st);
     });
   }
-  const scheduleVisScan = SITE.oncePerFrame(syncVisuals);
+  const scheduleVisScan = batchBlocks(syncVisuals);
 
   window.addEventListener('message', (e) => {
     const d = e.data;

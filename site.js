@@ -118,26 +118,65 @@
   // The toolbar pills (DeepThink, Search) inside the box, in order.
   function toolbarPills(box) {
     if (!box) return [];
-    return findByText(box, ['DeepThink', 'Search'], (n) => !!n.parentElement.closest('#dck-chips'))
+    return findByText(box, ['DeepThink', 'Search', '深度思考', '联网搜索', '搜索'], (n) => !!n.parentElement.closest('#dck-chips'))
       .filter((p) => p.parentElement && p.parentElement !== box);
   }
 
   // ----- code blocks
+
+  // Track structural and styling attributes rather than raw HTML.
+  function buttonAppearance(btn) {
+    return JSON.stringify([btn, ...btn.querySelectorAll('*')].map(el => [el.tagName,
+      ...['class', 'style', 'aria-disabled', 'disabled', 'width', 'height', 'viewBox'].map(k => el.getAttribute(k))]));
+  }
 
   // The site's own "Copy" button for a block, found by its text. Null when the block has no header.
   function copyButton(pre) {
     let box = pre.parentElement;
     for (let i = 0; i < 4 && box && box !== document.body; i++, box = box.parentElement) {
       if (Array.from(box.querySelectorAll('pre')).filter((x) => !x.closest('.dck-mdprev')).length > 1) return null; // a Markdown preview's own code blocks do not count
-      const hit = findByText(box, ['Copy', 'Copy code'], (n) => pre.contains(n) || !!n.parentElement.closest('[data-dck-act]'))
+      const hit = findByText(box, ['Copy', 'Copy code', '复制', '复制代码', '複製', 'Copier', 'Copiar', 'Kopieren', 'コピー', 'コードをコピー', '복사', '코드 복사'], (n) => pre.contains(n) || !!n.parentElement.closest('[data-dck-act]'))
         .find((btn) => btn.parentElement && !(pre.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING));
       if (hit) return hit;
     }
     return null;
   }
 
-  function codeBlocks() {
-    return Array.from(document.querySelectorAll('pre')).filter((p) => !p.closest('#dck-drawer, .dck-mdprev'));
+  function codeBlocks(root = document) {
+    const pres = Array.from(root.querySelectorAll('pre'));
+    if (root.matches && root.matches('pre')) pres.unshift(root);
+    return pres.filter(p => !p.closest(OURS + ', .dck-mdprev'));
+  }
+
+  // Scope observer processing to changed blocks and new subtrees.
+  function affectedCodeBlocks(records) {
+    const dirty = new Set();
+    const own = OURS + ', [data-dck-act], .dck-mdprev';
+    const element = n => n && (n.nodeType === 1 ? n : n.parentElement);
+    const isOwn = n => { const el = element(n); return el && el.closest(own); };
+    for (const r of records) {
+      const target = element(r.target);
+      if (!target || isOwn(target)) continue;
+      if (r.type === 'childList') {
+        const changed = [...r.addedNodes, ...r.removedNodes];
+        if (changed.length && changed.every(isOwn)) continue;
+        for (const n of r.addedNodes) {
+          if (n.nodeType === 1 && !isOwn(n)) codeBlocks(n).forEach(p => dirty.add(p));
+        }
+      }
+      const pre = target.closest('pre');
+      if (pre && !pre.closest(own)) dirty.add(pre);
+      const box = target.closest('.md-code-block');
+      if (box) codeBlocks(box).forEach(p => dirty.add(p));
+      else if (!pre && target !== document.body && target !== document.documentElement) {
+        for (let el = target, i = 0; el && el !== document.body && i < 3; el = el.parentElement, i++) {
+          const candidates = codeBlocks(el);
+          if (candidates.length === 1) { dirty.add(candidates[0]); break; }
+          if (candidates.length > 1) break;
+        }
+      }
+    }
+    return [...dirty].filter(p => p.isConnected);
   }
 
   // The element that holds the whole block (header and code); our cards go right after it.
@@ -201,10 +240,10 @@
     const label = blockLabel(block);
     if (!label) return false;
     const text = (firstText(block.firstElementChild).nodeValue || '').trim();
-    if (/^Thought/i.test(text)) return false;
+    if (/^(Thought|已思考|思考完成)/i.test(text)) return false;
     const shimmer = label.querySelector('[style*="animation-play-state"]');
     if (shimmer) return !/paused/i.test(shimmer.getAttribute('style') || '');
-    return /^Thinking/i.test(text);
+    return /^(Thinking|思考中|正在思考)/i.test(text);
   }
 
   // How much reasoning text the block holds right now (open or folded, the text is in the page either way).
@@ -238,7 +277,7 @@
 
   const api = {
     BLOCK_SEL, oncePerFrame, textNodes, findByText, firstText, composer, chatMessages, sendButton, composerBox, toolbarPills,
-    copyButton, codeBlocks, blockBox, blockLang, blockBusy, reasoningBlocks, blockOfHeader, blockKey, blockIsOpen, blockLabel, blockLive, blockThoughtLength, probe,
+    buttonAppearance, copyButton, codeBlocks, affectedCodeBlocks, blockBox, blockLang, blockBusy, reasoningBlocks, blockOfHeader, blockKey, blockIsOpen, blockLabel, blockLive, blockThoughtLength, probe,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.DCK_SITE = api;
