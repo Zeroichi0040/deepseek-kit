@@ -392,3 +392,7 @@ html[data-dck-fold] [style*="--collapsible-area-title-height"]:has(> .ds-think-c
 .dck-item-overlay .dck-editor { background:transparent; border:0; padding:0; gap:10px; }
 #dck-drawer .dck-item-overlay textarea { min-height:180px; }
 .dck-item-overlay .dck-actions { flex-wrap:wrap; }
+
+/* Large question forms: keep long model text inside the card. */
+.dck-ask-page { min-width: 0; }
+.dck-ask-title, .dck-ask-qtext, .dck-ask-optlabel, .dck-ask-optdesc { overflow-wrap: anywhere; white-space: pre-wrap; }
