@@ -405,8 +405,9 @@ async function mirror() {
   assert.strictEqual(await p.evaluate(() => document.getElementById('bubble').textContent.indexOf('[DeepSeek Kit]') === -1), true, 'the chat bubble is still shortened');
   assert.strictEqual(await p.locator('#assistant').textContent(), ctxText, 'assistant text is not stripped');
   assert.strictEqual(await p.locator('#unrelated').textContent(), ctxText, 'non-message text is not stripped');
-  await p.click('#dck-fab');
+  // The drawer is already open; the floating button is hidden while it is open.
   await p.locator('label.dck-onlabel').click();
+  assert.strictEqual(await p.locator('input[aria-label="Enable DeepSeek Kit"]').isChecked(), false);
   await p.evaluate(t => { document.getElementById('bubble').textContent = t; }, ctxText);
   await p.waitForTimeout(400);
   assert.strictEqual(await p.locator('#bubble').textContent(), ctxText, 'disabled Kit leaves user message intact');
