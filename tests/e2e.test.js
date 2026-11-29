@@ -635,6 +635,29 @@ async function askForms() {
   assert.ok(/review it/.test(rev.note) && rev.box.indexOf('[DeepSeek Kit]') >= 0 && rev.box.indexOf('Here are my answers') > 0 && rev.sent === 0, 'due context is added for review, not sent: ' + JSON.stringify(rev).slice(0, 300));
   ok('Send straight away: when context is due the Kit adds it and waits for you');
 
+  // Simulate DeepSeek's unlabeled Send icon. The strict selector cannot recognize
+  // it; an actual matching user-message bubble must confirm the passive click.
+  await nf.locator('.dck-ask-text').fill('edited after context review');
+  await p.evaluate(() => {
+    const send = document.getElementById('sendbtn');
+    send.removeAttribute('aria-label');
+    send.id = 'icon-only';
+    send.addEventListener('click', () => {
+      const msg = document.createElement('div');
+      msg.className = 'ds-message';
+      msg.setAttribute('data-message-author-role', 'user');
+      msg.textContent = window.__sent.at(-1);
+      document.getElementById('box').before(msg);
+    });
+  });
+  await p.locator('#icon-only').click();
+  await p.waitForFunction(() => document.querySelector('.dck-ask-note').textContent === 'Answers sent', null, { timeout: 5000 });
+  assert.strictEqual(await nf.locator('.dck-ask-text').inputValue(), '', 'mouse send restores the submitted answer, not later edits');
+  assert.ok(await nf.locator('.dck-ask-text').isDisabled(), 'unlabelled mouse send locks the form');
+  assert.strictEqual(await p.evaluate(() => window.__sent.length), 1, 'the click sent exactly once');
+  assert.ok(!(await p.evaluate(() => window.__sent[0])).includes('edited after context review'));
+  ok('unlabelled mouse send confirms only the submitted snapshot after a user message appears');
+
   // ... and with nothing due it goes out on Enter
   await p.goto('https://chat.deepseek.com/a/chat/s/1'); // an existing chat: nothing is due, so Enter just sends
   await p.waitForSelector('.dck-ask .dck-ask-opt');

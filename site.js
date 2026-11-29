@@ -301,7 +301,16 @@
     return !!message && !message.querySelector('.ds-markdown, .ds-think-content, textarea');
   }
 
-  const api = { questionBlockKey, userMessageText,
+  // For passive send confirmation, accept only a new user-message bubble, not arbitrary
+  // assistant output or a composer mirror. Explicit author markers also cover plain markup.
+  function userChatMessages(doc = document) {
+    const candidates = Array.from(doc.querySelectorAll('.ds-message, .ds-message--user, .ds-user-message, .fbb737a4, [data-message-author-role="user"], [data-message-role="user"], [data-role="user"]'));
+    return candidates.filter(m => !m.closest(OURS) && !m.querySelector('textarea') &&
+      textNodes(m, n => !!n.nodeValue.trim() && userMessageText(n)).length > 0 &&
+      !candidates.some(outer => outer !== m && outer.contains(m)));
+  }
+
+  const api = { questionBlockKey, userMessageText, userChatMessages,
     BLOCK_SEL, oncePerFrame, textNodes, findByText, firstText, composer, chatMessages, sendButton, composerBox, toolbarPills,
     buttonAppearance, copyButton, codeBlocks, affectedCodeBlocks, blockBox, blockLang, blockBusy, reasoningBlocks, blockOfHeader, blockKey, blockIsOpen, blockLabel, blockLive, blockThoughtLength, probe,
   };
