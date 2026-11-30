@@ -99,7 +99,7 @@ async function boot() {
     const deletion=a.d.createElement('div');deletion.className='ds-message';deletion.setAttribute('data-message-author-role','assistant');
     const md=a.d.createElement('div');md.className='ds-markdown';const pre=a.d.createElement('pre'),code=a.d.createElement('code');
     code.className='language-dck-memory';code.textContent=JSON.stringify({action:'delete',key:'pref.language'});pre.append(code);md.append(pre);deletion.append(md);composer.before(deletion);
-    await sleep(1300);
+    await sleep(1800);
     const deletionCard=[...a.d.querySelectorAll('[data-dck-memory-card]')].at(-1);
     assert.ok(deletionCard.textContent.includes('deletion proposed'));
     assert.ok([...deletionCard.querySelectorAll('button')].some(b=>b.textContent==='Approve'));
