@@ -7,7 +7,7 @@ const sleep = ms => new Promise(r=>setTimeout(r,ms));
 const root = '/a/chat/s/alpha';
 const disk = {dck_settings:{enabled:true,memoryEnabled:true,showInjected:true,defaultEnabled:false,visualsPrompt:false,askPrompt:false}};
 async function boot() {
-  const dom = new JSDOM('<!doctype html><body><div class="ds-message" data-message-author-role="user">Lantern uses Svelte.</div><div class="ds-message" data-message-author-role="assistant"><div class="ds-markdown"><p>Lantern frontend discussion.</p><pre><code class="language-dck-memory">{"action":"upsert","key":"lantern.frontend","value":"Lantern uses Svelte","scope":"relevant"}</code></pre></div></div><div id="composer"><textarea></textarea></div></body>',{url:'https://chat.deepseek.com'+root,runScripts:'outside-only',pretendToBeVisual:true});
+  const dom = new JSDOM('<!doctype html><body><div class="ds-message" data-message-author-role="user">Lantern uses Svelte.</div><div class="ds-message" data-message-author-role="assistant"><div class="ds-markdown"><p>Lantern frontend discussion.</p><pre><code class="language-dck-memory">{"action":"upsert","key":"lantern.frontend","value":"Lantern uses Svelte","scope":"relevant"}</code></pre></div></div><div id="composer"><textarea></textarea><button type="submit" aria-label="Send"><svg></svg></button></div></body>',{url:'https://chat.deepseek.com'+root,runScripts:'outside-only',pretendToBeVisual:true});
   const w=dom.window;
   Object.defineProperty(w.navigator,'locks',{value:{request:async(name,fn)=>fn()}});
   w.chrome={runtime:{getManifest:()=>({version:'0.22.0'})},storage:{local:{get:(keys,cb)=>cb(Object.fromEntries(keys.filter(k=>k in disk).map(k=>[k,disk[k]]))),set:(o,cb)=>{Object.assign(disk,JSON.parse(JSON.stringify(o)));if(cb)cb();}}}};
@@ -53,6 +53,51 @@ async function boot() {
     assert.ok(!a.ta.value.includes('Lantern uses Svelte'),'another profile does not recall the first profile');
     await a.click('Delete profile');
     assert.equal(disk.dck_memory_profiles.length,1);
+  } finally {a.w.close();}
+  a=await boot();
+  try {
+    a.drawer.querySelector('[aria-label="Local memory profile name"]').value='Auto';
+    await a.click('Unlock memory profile');
+    const toggle=a.drawer.querySelector('[aria-label="Automatically save memories"]');
+    assert.equal(toggle.checked,false);
+    toggle.click();await sleep(60);
+    assert.equal(disk.dck_memory_profiles.find(p=>p.name==='Auto').autoSave,true);
+    await sleep(1800);
+    assert.equal(disk.dck_memory_profiles.find(p=>p.name==='Auto').notes.length,0,'historical reply never auto-saves');
+    const card=a.d.querySelector('[data-dck-memory-card]');
+    assert.ok(card&&card.textContent.includes('Memory proposed'));
+    assert.ok(a.d.querySelector('[data-dck-memory-source]'));
+    card.querySelector('button').click();await sleep(60);
+    assert.equal(disk.dck_memory_profiles.find(p=>p.name==='Auto').notes[0].value,'Lantern uses Svelte');
+    assert.ok(card.textContent.includes('Memory saved'));
+    card.querySelector('button').click();await sleep(60);
+    assert.equal(disk.dck_memory_profiles.find(p=>p.name==='Auto').notes.length,0);
+    assert.ok(card.textContent.includes('undone'));
+    // Send a new normal message; the host fixture clears the composer and renders the matching user message.
+    a.ta.value='I prefer Python for prototyping.';
+    await a.click('Insert now');
+    const composer=a.d.querySelector('#composer');
+    const submit=a.d.querySelector('#composer button');
+    submit.addEventListener('click',()=>{
+      const user=a.d.createElement('div');user.className='ds-message';user.setAttribute('data-message-author-role','user');user.textContent='I prefer Python for prototyping.';
+      composer.before(user);a.ta.value='';
+      const reply=a.d.createElement('div');reply.className='ds-message';reply.setAttribute('data-message-author-role','assistant');
+      const md=a.d.createElement('div');md.className='ds-markdown';
+      const pre=a.d.createElement('pre'),code=a.d.createElement('code');code.className='language-dck-memory';
+      code.textContent=JSON.stringify({action:'upsert',key:'pref.language',value:'Prefers Python for prototyping',scope:'core'});
+      pre.append(code);md.append(pre);reply.append(md);composer.before(reply);
+    },{once:true});
+    submit.click();
+    await sleep(2700);
+    const auto=disk.dck_memory_profiles.find(p=>p.name==='Auto');
+    assert.equal(auto.notes.find(n=>n.key==='pref.language')?.value,'Prefers Python for prototyping','new confirmed reply auto-saves');
+    const last=[...a.d.querySelectorAll('[data-dck-memory-card]')].at(-1);
+    assert.ok(last.textContent.includes('saved automatically'));
+    last.querySelector('button').click();await sleep(60);
+    assert.equal(disk.dck_memory_profiles.find(p=>p.name==='Auto').notes.length,0);
+    await a.click('Lock memory profile');
+    assert.equal(a.d.querySelectorAll('[data-dck-memory-card]').length,0);
+    assert.equal(a.d.querySelectorAll('[data-dck-memory-source]').length,0);
   } finally {a.w.close();}
   console.log('Experimental memory UI passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

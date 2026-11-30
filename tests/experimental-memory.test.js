@@ -34,3 +34,26 @@ const full=X.xmCleanProfile({notes:Array.from({length:110},(_,i)=>({key:'key'+i,
 assert.equal(full.notes.length,100);
 assert.throws(()=>X.xmApply(full,{...a,key:'new'},path,1),/limit/);
 console.log('Experimental memory logic passed');
+
+assert.equal(X.xmEmpty().autoSave,false);
+assert.equal(X.xmCleanProfile({autoSave:'true'}).autoSave,false);
+let autoProfile={...X.xmEmpty(),autoSave:true};
+const r1=X.xmReviewChange(autoProfile,'first',a,null,path,10,'revision-1',true,true);
+assert.equal(r1.profile.notes[0].rev,'revision-1');
+assert.equal(r1.receipt.auto,true);
+assert.equal(r1.receipt.undoable,true);
+assert.equal(r1.profile.autoSave,true);
+const undone=X.xmUndoChange(r1.profile,'first',r1.receipt);
+assert.equal(undone.notes.length,0);
+assert.ok(undone.reviewed.includes('first'));
+assert.throws(()=>X.xmReviewChange(undone,'first',a,null,path,11,'revision-2',true,true),/already reviewed/);
+const r2=X.xmReviewChange(r1.profile,'second',{...a,value:'Lantern uses React'},r1.profile.notes[0],path,11,'revision-2',true,true);
+assert.throws(()=>X.xmUndoChange(r2.profile,'first',r1.receipt),/changed/);
+assert.deepEqual(X.xmUndoChange(r2.profile,'second',r2.receipt).notes,r1.profile.notes);
+assert.throws(()=>X.xmReviewChange(X.xmEmpty(),'x',a,null,path,12,'r',true,true),/no longer allowed/);
+assert.throws(()=>X.xmReviewChange(r2.profile,'delete',{action:'delete',key:a.key},r2.profile.notes[0],path,12,'r',true,true),/no longer allowed/);
+assert.throws(()=>X.xmReviewChange(r2.profile,'stale',a,null,path,12,'r',true,false),/changed/);
+const dismissed=X.xmReviewChange(r2.profile,'dismiss',a,null,path,12,'r',false,false);
+assert.equal(dismissed.receipt.status,'dismissed');
+assert.deepEqual(dismissed.profile.notes,r2.profile.notes);
+console.log('Experimental memory review and undo passed');
