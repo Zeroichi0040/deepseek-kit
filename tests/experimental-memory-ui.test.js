@@ -152,7 +152,7 @@ async function boot() {
     const reply=a.d.createElement('div');reply.className='ds-message';reply.setAttribute('data-message-author-role','assistant');
     const md=a.d.createElement('div');md.className='ds-markdown';
     const box=a.d.createElement('div');box.className='md-code-block';
-    const head=a.d.createElement('div'),copy=a.d.createElement('button');copy.textContent='Copy';copy.disabled=true;head.append(copy);
+    const head=a.d.createElement('div'),copy=a.d.createElement('button');head.append(a.d.createTextNode('dck-memory'));copy.textContent='Copy';copy.disabled=true;head.append(copy);
     const pre=a.d.createElement('pre'),code=a.d.createElement('code');code.className='language-dck-memory';
     code.textContent='{"action":';
     pre.append(code);box.append(head,pre);md.append(box);reply.append(md);composer.before(reply);
