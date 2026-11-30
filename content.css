@@ -404,7 +404,9 @@ html[data-dck-fold] [style*="--collapsible-area-title-height"]:has(> .ds-think-c
 [data-dck-experimental-memory] summary { cursor: pointer; padding: 6px 0; }
 
 /* Experimental memory inline cards share the visual card theme, not its iframe behavior. */
-[data-dck-memory-source] { display: none !important; }
+[data-dck-memory-source]:not([data-dck-memory-open]) { display: none !important; }
+.dck-memory-pending { display: flex; align-items: center; gap: 8px; color: var(--v-muted); min-height: 20px; }
+.dck-memory-pending .dck-visph-dot { flex: 0 0 8px; }
 .dck-memory-inline { min-height: 0; }
 .dck-memory-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 7px; font-size: 13px; color: var(--v-text); }
 .dck-memory-title { display: flex; align-items: center; gap: 7px; font-weight: 600; }

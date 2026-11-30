@@ -844,9 +844,12 @@
     new MutationObserver((records) => {
       const code = codeRenderingOn();
       const visuals = visOn() || vis.list.length > 0;
-      if (code || visuals) {
+      if (code || visuals || xmEnabled()) {
         const dirty = SITE.affectedCodeBlocks(records);
         if (dirty.length) {
+          // Hide recognized memory source immediately in the mutation callback, not at the
+          // next periodic validation pass. This also works for incomplete streaming JSON.
+          if (xmEnabled()) xmPrimeCards(dirty);
           if (code) scheduleCodeScan(dirty);
           if (visuals) scheduleVisScan(dirty);
         }
@@ -1431,7 +1434,65 @@
   }
   function xmDropCard(st) {
     st.box.removeAttribute('data-dck-memory-source');
+    st.box.removeAttribute('data-dck-memory-open');
     st.card.remove();
+  }
+  function xmSetSourceOpen(st,open) {
+    st.box.toggleAttribute('data-dck-memory-open',open);
+  }
+  function xmShowPending(st) {
+    if (st.sig==='pending') return;
+    st.sig='pending';
+    xmSetSourceOpen(st,false);
+    st.card.replaceChildren(h('div',{class:'dck-memory-body'},
+      h('div',{class:'dck-memory-pending'},
+        h('span',{class:'dck-visph-dot','aria-hidden':'true'}),'Processing memory...')));
+  }
+  function xmShowInvalid(st) {
+    if (st.sig==='invalid') return;
+    st.sig='invalid';
+    xmSetSourceOpen(st,false);
+    const toggle=h('button',{type:'button',class:'dck-memory-btn','aria-expanded':'false',onclick:()=>{
+      const open=!st.box.hasAttribute('data-dck-memory-open');
+      xmSetSourceOpen(st,open);
+      toggle.textContent=open?'Hide source':'Show source';
+      toggle.setAttribute('aria-expanded',String(open));
+    }},'Show source');
+    st.card.replaceChildren(h('div',{class:'dck-memory-body'},
+      h('div',{class:'dck-memory-title'},icon('info',14),'Invalid memory proposal'),
+      h('div',{class:'dck-memory-key'},'The response contains incomplete or invalid memory data. Nothing was saved.'),
+      h('div',{class:'dck-memory-actions'},toggle)));
+  }
+  function xmEnsureCard(pre,path,now,dark) {
+    const box=xmCardBox(pre), raw=pre.textContent || '';
+    let st=xmCards.get(pre);
+    if (st && (st.box!==box || st.path!==path)) {xmDropCard(st);xmCards.delete(pre);st=null;}
+    if (!st) {
+      st={box,path,raw,changed:now,sig:'',card:h('div',{class:'dck-vis dck-memory-inline','data-dck-memory-card':'','aria-live':'polite'})};
+      xmCards.set(pre,st);
+      xmShowPending(st);
+    } else if (raw!==st.raw) {
+      st.raw=raw;st.changed=now;
+      xmShowPending(st);
+    }
+    const theme=dark?'dark':'light';
+    if (st.card.getAttribute('data-theme')!==theme) st.card.setAttribute('data-theme',theme);
+    if (!st.card.isConnected || st.card.previousElementSibling!==box) box.after(st.card);
+    if (!box.hasAttribute('data-dck-memory-source')) box.setAttribute('data-dck-memory-source','');
+    return st;
+  }
+  function xmPrimeCards(pres) {
+    const path=location.pathname;
+    if (!xmEnabled() || !XM.XM_PATH.test(path)) return;
+    const now=Date.now(),dark=pageIsDark();
+    for (const pre of pres) {
+      if (!pre.isConnected) continue;
+      if (SITE.blockLang(pre)==='dck-memory' && xmAssistantBlock(pre)) {
+        xmEnsureCard(pre,path,now,dark);
+      } else if (xmCards.has(pre)) {
+        xmDropCard(xmCards.get(pre));xmCards.delete(pre);
+      }
+    }
   }
   function xmDrawCard(st,item,before,receipt,reviewed) {
     const {p} = item;
@@ -1466,26 +1527,19 @@
     const generating = el && SITE.sendControl(el,true).state === 'stop';
     const latest = generating ? SITE.chatMessages().at(-1) : null;
     let readyAuto = [];
+    const dark=pageIsDark();
     if (XM.XM_PATH.test(path)) for (const pre of SITE.codeBlocks()) {
       if (SITE.blockLang(pre) !== 'dck-memory' || !xmAssistantBlock(pre)) continue;
-      const raw=pre.textContent || '', p=XM.xmProposal(raw), box=xmCardBox(pre);
-      if (!p) continue; // malformed blocks stay visible as ordinary code
       live.add(pre);
-      let st=xmCards.get(pre);
-      if (st && (st.box!==box || st.path!==path)) {xmDropCard(st);xmCards.delete(pre);st=null;}
-      if (!st) {
-        st={box,path,raw,changed:now,sig:'',card:h('div',{class:'dck-vis dck-memory-inline','data-dck-memory-card':'','aria-live':'polite'})};
-        xmCards.set(pre,st);
-      }
-      if (raw!==st.raw || SITE.blockBusy(pre) || (latest && latest.contains(pre))) {st.raw=raw;st.changed=now;st.sig='';xmDropCard(st);continue;}
-      if (now-st.changed < 800) continue;
+      const st=xmEnsureCard(pre,path,now,dark), raw=st.raw;
+      if (SITE.blockBusy(pre) || (latest && latest.contains(pre))) {st.changed=now;xmShowPending(st);continue;}
+      if (now-st.changed < 800) {xmShowPending(st);continue;}
+      const p=XM.xmProposal(raw);
+      if (!p) {xmShowInvalid(st);continue;}
       const item={id:JSON.stringify([path,p]),path,p}, before=profile.notes.find(n=>n.key===p.key)||null;
       const reviewed=profile.reviewed.includes(item.id), receipt=reviewed?xmReceipts.get(xmReceiptKey(xmActive,item.id)):null;
       const sig=JSON.stringify([xmActive,item.id,before,reviewed,receipt&&receipt.status,receipt&&receipt.undoable]);
-      if (st.sig!==sig) {xmDrawCard(st,item,before,receipt,reviewed);st.sig=sig;}
-      st.card.setAttribute('data-theme',pageIsDark()?'dark':'light');
-      if (!st.card.isConnected || st.card.previousElementSibling!==box) box.after(st.card);
-      if (!box.hasAttribute('data-dck-memory-source')) box.setAttribute('data-dck-memory-source','');
+      if (st.sig!==sig) {xmSetSourceOpen(st,false);xmDrawCard(st,item,before,receipt,reviewed);st.sig=sig;}
       if (response && response.contains(pre) && xmAuto && !xmAuto.oldBlocks.has(pre) && !xmAuto.oldProposals.has(raw) && !reviewed && p.action==='upsert' && now-st.changed>=1500) readyAuto.push({item,before});
     }
     for (const [pre,st] of xmCards) if (!live.has(pre) || !pre.isConnected) {xmDropCard(st);xmCards.delete(pre);}

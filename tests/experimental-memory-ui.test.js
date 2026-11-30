@@ -143,5 +143,50 @@ async function boot() {
     assert.equal(disk.dck_memory_profiles.find(p=>p.name==='NewChat').notes[0]?.value,'Likes burgers','new chat with separate user bubble and unknown idle icon auto-saves');
     assert.ok(a.d.querySelector('[data-dck-memory-card]').textContent.includes('saved automatically'));
   } finally {a.w.close();}
+  a=await boot();
+  try {
+    // Renderer hides streaming source immediately, before the periodic settlement window.
+    a.drawer.querySelector('[aria-label="Local memory profile name"]').value='Renderer';
+    await a.click('Unlock memory profile');
+    const composer=a.d.querySelector('#composer');
+    const reply=a.d.createElement('div');reply.className='ds-message';reply.setAttribute('data-message-author-role','assistant');
+    const md=a.d.createElement('div');md.className='ds-markdown';
+    const box=a.d.createElement('div');box.className='md-code-block';
+    const head=a.d.createElement('div'),copy=a.d.createElement('button');copy.textContent='Copy';copy.disabled=true;head.append(copy);
+    const pre=a.d.createElement('pre'),code=a.d.createElement('code');code.className='language-dck-memory';
+    code.textContent='{"action":';
+    pre.append(code);box.append(head,pre);md.append(box);reply.append(md);composer.before(reply);
+    await sleep(30);
+    const card=box.nextElementSibling;
+    assert.ok(box.hasAttribute('data-dck-memory-source'),'source hidden on recognition');
+    assert.ok(!box.hasAttribute('data-dck-memory-open'));
+    assert.ok(card.textContent.includes('Processing memory'));
+    assert.equal(card.querySelectorAll('button').length,0);
+    await sleep(1100);
+    assert.ok(card.textContent.includes('Processing memory'),'busy invalid JSON is not an error');
+    copy.disabled=false;
+    await sleep(1800);
+    assert.ok(card.textContent.includes('Invalid memory proposal'));
+    assert.equal(disk.dck_memory_profiles.find(p=>p.name==='Renderer').notes.length,0);
+    card.querySelector('button').click();
+    assert.ok(box.hasAttribute('data-dck-memory-open'));
+    assert.equal(card.querySelector('button').textContent,'Hide source');
+    await sleep(550);
+    assert.ok(box.hasAttribute('data-dck-memory-open'),'polling preserves source reveal');
+    card.querySelector('button').click();
+    assert.ok(!box.hasAttribute('data-dck-memory-open'));
+    // A corrected block returns to processing and then to the ordinary review card.
+    code.textContent=JSON.stringify({action:'upsert',key:'preferences.test',value:'Example preference',scope:'core'});
+    await sleep(30);
+    assert.ok(card.textContent.includes('Processing memory'));
+    await sleep(1800);
+    assert.ok(card.textContent.includes('Memory proposed'));
+    assert.ok(!box.hasAttribute('data-dck-memory-open'));
+    assert.ok([...card.querySelectorAll('button')].some(b=>b.textContent==='Approve'));
+    await a.click('Lock memory profile');
+    assert.ok(!box.hasAttribute('data-dck-memory-source'));
+    assert.ok(!box.hasAttribute('data-dck-memory-open'));
+    assert.ok(!card.isConnected);
+  } finally {a.w.close();}
   console.log('Experimental memory UI passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
