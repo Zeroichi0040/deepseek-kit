@@ -846,7 +846,7 @@
     if (typeof raw !== 'string' || raw.length > 1600) return null;
     let p;
     try { p = JSON.parse(raw); } catch (_) { return null; }
-    if (!p || typeof p !== 'object' || Array.isArray(p) || !XM_KEY.test(p.key || '') || typeof p.key !== 'string') return null;
+    if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.key !== 'string' || !XM_KEY.test(p.key)) return null;
     if (!['upsert', 'delete'].includes(p.action)) return null;
     if (Object.keys(p).some(k => !['action','key','value','scope'].includes(k))) return null;
     if (p.action === 'delete') return { action: 'delete', key: p.key };
@@ -859,11 +859,11 @@
     if (!p || typeof p !== 'object') return out;
     const keys = new Set();
     for (const n of Array.isArray(p.notes) ? p.notes : []) {
-      if (!n || !XM_KEY.test(n.key || '') || typeof n.key !== 'string' || keys.has(n.key)) continue;
+      if (!n || typeof n.key !== 'string' || !XM_KEY.test(n.key) || keys.has(n.key)) continue;
       const value = xmText(n.value, 600);
       if (!value) continue;
       keys.add(n.key);
-      out.notes.push({ key: n.key, value, scope: n.scope === 'core' ? 'core' : 'relevant', path: XM_PATH.test(n.path || '') ? n.path : '', at: Number(n.at) || 0 });
+      out.notes.push({ key: n.key, value, scope: n.scope === 'core' ? 'core' : 'relevant', path: typeof n.path === 'string' && XM_PATH.test(n.path) ? n.path : '', at: Number(n.at) || 0 });
       if (out.notes.length >= XM_LIMITS.notes) break;
     }
     const seen = new Set();
@@ -900,7 +900,7 @@
       if (index >= 0) next.notes.splice(index, 1);
     } else {
       if (index < 0 && next.notes.length >= XM_LIMITS.notes) throw new Error('Memory limit reached; delete a note first');
-      const note = { key: p.key, value: p.value, scope: p.scope, path: XM_PATH.test(path || '') ? path : '', at };
+      const note = { key: p.key, value: p.value, scope: p.scope, path: typeof path === 'string' && XM_PATH.test(path) ? path : '', at };
       if (index >= 0) next.notes[index] = note; else next.notes.push(note);
     }
     return next;

@@ -396,3 +396,9 @@ html[data-dck-fold] [style*="--collapsible-area-title-height"]:has(> .ds-think-c
 /* Large question forms: keep long model text inside the card. */
 .dck-ask-page { min-width: 0; }
 .dck-ask-title, .dck-ask-qtext, .dck-ask-optlabel, .dck-ask-optdesc { overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* Experimental memory uses the existing drawer controls; long labels wrap instead of overflowing. */
+[data-dck-experimental-memory] .dck-actions { flex-wrap: wrap; }
+[data-dck-experimental-memory] details > .dck-card { margin-top: 6px; }
+[data-dck-experimental-memory] .dck-sub { white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-dck-experimental-memory] summary { cursor: pointer; padding: 6px 0; }

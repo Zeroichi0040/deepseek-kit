@@ -224,8 +224,10 @@
     } catch (e) { logEvent('Could not watch for changes from other tabs'); }
   }
   function commit() {
-    if (xmActive && (!settings.enabled || !settings.memoryEnabled)) xmLock();
+    const locked = xmActive && (!settings.enabled || !settings.memoryEnabled);
+    if (locked) xmLock();
     save();
+    if (locked && ui.tab === 'memory') render();
     applyFold(); // keeps the reasoning fold in step with the On switch and the Collapse reasoning setting
     refreshAll(true);
     if (settings.enabled && settings.showInjected === false) scheduleStrip([document.body]);
@@ -1229,8 +1231,10 @@
     refreshAll(true);
   }
   function xmAdopt(value) {
+    const before = xmActive ? JSON.stringify(xmCurrent()) : '';
     xmProfiles = XM.xmCleanStore(value);
     if (xmActive && !xmProfiles.some(p => p.name === xmActive)) xmLock();
+    else if (xmActive && before !== JSON.stringify(xmCurrent())) xmStripDraft();
   }
   async function xmMutate(fn) {
     // Fail closed rather than silently overwriting a second tab's concurrent changes.
@@ -1274,11 +1278,14 @@
       xmActive = name; xmReview = false;
     });
   }
+  function xmStripDraft() {
+    // Remove a prepared experimental prefix, not a manually prepared ordinary context.
+    const el = getComposer();
+    if (el && alreadyHasContext(el.value) && el.value.includes('Instructions (Experimental memory):')) setNativeValue(el, stripContext(el.value));
+  }
   function xmLock() {
     xmActive = ''; xmReview = false;
-    // A visible-mode draft may still contain a previously assembled profile.
-    const el = getComposer();
-    if (el && alreadyHasContext(el.value)) setNativeValue(el, stripContext(el.value));
+    xmStripDraft();
   }
   function xmAssistantBlock(pre) {
     return !!pre.closest('.ds-message') && !!pre.closest('.ds-markdown') && !pre.closest('.ds-think-content, #dck-drawer, .dck-vis, .dck-mdprev, .ds-message--user, .ds-user-message, [data-message-author-role="user"], [data-message-role="user"], [data-role="user"]');
@@ -1351,7 +1358,7 @@
       xmBtn('Lock memory profile', () => { xmLock(); xmRedraw(); }));
     if (!xmEnabled()) return;
     panel.append(h('div', { class: 'dck-actions' },
-      xmBtn('Review proposals', () => { xmReview = !xmReview; xmRedraw(); }),
+      xmBtn(xmReview ? 'Close review' : 'Review proposals', () => { xmReview = !xmReview; xmRedraw(); }),
       xmBtn('Archive visible messages', () => {
         const entries = xmVisibleArchive();
         if (!entries.length) { toast('No visible messages to archive'); return; }
@@ -1359,6 +1366,7 @@
         xmAction(() => xmChangeProfile(old => XM.xmArchive(old, entries, Date.now())));
       })));
     if (xmReview) {
+      panel.append(xmBtn('Refresh proposals', xmRedraw));
       const proposals = xmProposals();
       panel.append(h('div', { class: 'dck-sub' }, proposals.length ? 'Review suggestions from the visible conversation. Verify each against what you actually said.' : 'No unreviewed valid proposals in this conversation.'));
       for (const item of proposals) {
@@ -1879,10 +1887,15 @@
         h('span', { class: 'dck-faint' }, 'v' + kitVersion() + ' - your data stays on this device'),
         h('button', {
           type: 'button', class: 'dck-btn danger',
-          onclick: () => {
-            if (!window.confirm('Reset all Kit settings, prompts, memory and snippets?')) return;
+          onclick: async () => {
+            if (xmBusy) { toast('A memory operation is still in progress'); return; }
+            if (!window.confirm('Reset all Kit settings, prompts, memory and snippets, including experimental profiles?')) return;
             xmLock();
-            if (xmProfiles.length) xmAction(() => xmMutate(() => []));
+            if (xmProfiles.length) {
+              try { xmBusy = true; await xmMutate(() => []); }
+              catch (e) { toast('Could not reset experimental profiles: ' + e.message); return; }
+              finally { xmBusy = false; }
+            }
             settings = migrateSettings({}); memories = []; ui.editingMemory = null; resetCounts(); resetFab(); ui.editingId = null; ui.editingSnippetId = null; commit(); syncAll(); render();
           },
         }, 'Reset all'));

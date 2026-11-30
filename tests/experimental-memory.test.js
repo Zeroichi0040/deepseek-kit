@@ -5,7 +5,7 @@ const a = {action:'upsert',key:'lantern.frontend',value:'Lantern uses Svelte',sc
 const b = {action:'upsert',key:'preferences.tone',value:'Prefer concise answers',scope:'core'};
 const path = '/a/chat/s/abc';
 assert.deepEqual(X.xmProposal(JSON.stringify(a)),a);
-for (const raw of ['{}','[]','null','{"action":"upsert","key":"__proto__","value":"x","scope":"core"}','{"action":"delete","key":"ok","extra":true}','{"action":"upsert","key":"x","value":123,"scope":"core"}']) assert.equal(X.xmProposal(raw),null);
+for (const raw of ['{"action":"delete","key":{"toString":null}}','{}','[]','null','{"action":"upsert","key":"__proto__","value":"x","scope":"core"}','{"action":"delete","key":"ok","extra":true}','{"action":"upsert","key":"x","value":123,"scope":"core"}']) assert.equal(X.xmProposal(raw),null);
 let p = X.xmApply(empty,a,path,1);
 p = X.xmApply(p,b,path,2);
 p = X.xmApply(p,{...a,value:'Lantern uses React'},path,3);
