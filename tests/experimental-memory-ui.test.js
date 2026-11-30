@@ -95,6 +95,14 @@ async function boot() {
     assert.ok(last.textContent.includes('saved automatically'));
     last.querySelector('button').click();await sleep(60);
     assert.equal(disk.dck_memory_profiles.find(p=>p.name==='Auto').notes.length,0);
+    // A delete proposal in a later reply is still manually reviewed, even with automatic mode enabled.
+    const deletion=a.d.createElement('div');deletion.className='ds-message';deletion.setAttribute('data-message-author-role','assistant');
+    const md=a.d.createElement('div');md.className='ds-markdown';const pre=a.d.createElement('pre'),code=a.d.createElement('code');
+    code.className='language-dck-memory';code.textContent=JSON.stringify({action:'delete',key:'pref.language'});pre.append(code);md.append(pre);deletion.append(md);composer.before(deletion);
+    await sleep(1300);
+    const deletionCard=[...a.d.querySelectorAll('[data-dck-memory-card]')].at(-1);
+    assert.ok(deletionCard.textContent.includes('deletion proposed'));
+    assert.ok([...deletionCard.querySelectorAll('button')].some(b=>b.textContent==='Approve'));
     await a.click('Lock memory profile');
     assert.equal(a.d.querySelectorAll('[data-dck-memory-card]').length,0);
     assert.equal(a.d.querySelectorAll('[data-dck-memory-source]').length,0);

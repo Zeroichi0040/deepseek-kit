@@ -1301,8 +1301,10 @@
     const path = location.pathname;
     if (!XM.XM_PATH.test(path) || !xmEnabled()) return [];
     const seen = new Set(xmCurrent().reviewed), out = [];
+    const el = getComposer(), generating = el && SITE.sendControl(el,true).state === 'stop';
+    const latest = generating ? SITE.chatMessages().at(-1) : null;
     for (const pre of SITE.codeBlocks()) {
-      if (SITE.blockLang(pre) !== 'dck-memory' || !xmAssistantBlock(pre) || SITE.blockBusy(pre)) continue;
+      if (SITE.blockLang(pre) !== 'dck-memory' || !xmAssistantBlock(pre) || SITE.blockBusy(pre) || (latest && latest.contains(pre))) continue;
       const p = XM.xmProposal(pre.textContent || '');
       if (!p) continue;
       const id = JSON.stringify([path, p]);
@@ -1382,8 +1384,16 @@
     if (!a.bound) a.bound = path;
     const last = messages.at(-1);
     if (!last || last === user || a.oldMessages.has(last) || xmIsUser(last) || messages.indexOf(last) <= messages.indexOf(user)) return null;
-    const el = getComposer();
-    if (!el || !['ready','disabled'].includes(SITE.sendControl(el,true).state)) return null;
+    if (a.response && a.response !== last) { xmAuto=null; return null; }
+    a.response=last;
+    const el = getComposer(), state = el && SITE.sendControl(el,true).state;
+    if (!['ready','disabled'].includes(state)) {
+      // A new generation after the original reply was idle is not the confirmed send's response.
+      if (a.idleAt && state === 'stop') xmAuto=null;
+      return null;
+    }
+    if (!a.idleAt) a.idleAt=Date.now();
+    if (Date.now()-a.idleAt > 4500) { xmAuto=null; return null; }
     return last;
   }
   function xmCardBox(pre) {
@@ -1398,7 +1408,7 @@
     const {p} = item;
     const name = xmActive;
     const title = receipt ? ({saved:receipt.auto?'Memory saved automatically':'Memory saved',dismissed:'Memory proposal dismissed',undone:'Memory save undone'})[receipt.status] : reviewed ? 'Memory proposal reviewed' : p.action === 'delete' ? 'Memory deletion proposed' : before ? 'Memory update proposed' : 'Memory proposed';
-    const label = h('div',{class:'dck-memory-title'},icon('check',14),title);
+    const label = h('div',{class:'dck-memory-title'},icon(receipt?.status==='saved'?'check':receipt?.status==='dismissed'?'close':'archive',14),title);
     const value = receipt && receipt.status === 'saved' && receipt.after ? receipt.after.value : p.value;
     const prior = !reviewed && before ? h('div',{class:'dck-memory-prior'},before.value) : null;
     const actions = h('div',{class:'dck-memory-actions'});
@@ -1425,6 +1435,7 @@
     const response = xmAutoResponse();
     const el = getComposer();
     const generating = el && SITE.sendControl(el,true).state === 'stop';
+    const latest = generating ? SITE.chatMessages().at(-1) : null;
     let readyAuto = [];
     if (XM.XM_PATH.test(path)) for (const pre of SITE.codeBlocks()) {
       if (SITE.blockLang(pre) !== 'dck-memory' || !xmAssistantBlock(pre)) continue;
@@ -1437,7 +1448,7 @@
         st={box,path,raw,changed:now,sig:'',card:h('div',{class:'dck-vis dck-memory-inline','data-dck-memory-card':'','aria-live':'polite'})};
         xmCards.set(pre,st);
       }
-      if (raw!==st.raw || SITE.blockBusy(pre) || generating) {st.raw=raw;st.changed=now;st.sig='';xmDropCard(st);continue;}
+      if (raw!==st.raw || SITE.blockBusy(pre) || (latest && latest.contains(pre))) {st.raw=raw;st.changed=now;st.sig='';xmDropCard(st);continue;}
       if (now-st.changed < 800) continue;
       const item={id:JSON.stringify([path,p]),path,p}, before=profile.notes.find(n=>n.key===p.key)||null;
       const reviewed=profile.reviewed.includes(item.id), receipt=reviewed?xmReceipts.get(xmReceiptKey(xmActive,item.id)):null;
@@ -1526,7 +1537,7 @@
         const before = p.notes.find(n => n.key === item.p.key);
         const value = item.p.action === 'upsert' ? h('textarea', { value: item.p.value, rows: 3, maxLength: 600, 'aria-label': 'Proposed memory ' + item.p.key }) : null;
         const scope = value ? h('select', { 'aria-label': 'Memory scope ' + item.p.key }, h('option', {value:'relevant', selected:item.p.scope==='relevant'},'Relevant'), h('option',{value:'core',selected:item.p.scope==='core'},'Core')) : null;
-        const review = approve => xmReviewProposal(item,before,value ? { ...item.p, value: value.value, scope: scope.value } : item.p,approve);
+        const review = approve => xmReviewProposal(item,before,approve && value ? { ...item.p, value: value.value, scope: scope.value } : item.p,approve);
         panel.append(h('div', { class: 'dck-card dck-editor' },
           h('div', { class: 'dck-name' }, item.p.action + ': ' + item.p.key),
           before ? h('div', { class: 'dck-sub' }, 'Current: ' + before.value) : null,
