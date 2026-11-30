@@ -170,6 +170,7 @@
         fabPos = cleanFab(r.dck_fab);
         settings = migrateSettings(r.dck_settings);
         memories = cleanMemories(r.dck_memories);
+        xmAdopt(r[XM_STORE]);
         const dirty = hasLegacyKeys(r.dck_settings);
         countGen = typeof r.dck_counts_gen === 'string' ? r.dck_counts_gen : '';
         counts = r.dck_counts && typeof r.dck_counts === 'object' && !Array.isArray(r.dck_counts) ? r.dck_counts : {};
@@ -177,7 +178,7 @@
         resolve();
       };
       try {
-        store.get(['dck_settings', 'dck_memories', 'dck_counts', 'dck_counts_gen', 'dck_fab'], (r) => {
+        store.get(['dck_settings', 'dck_memories', 'dck_counts', 'dck_counts_gen', 'dck_fab', XM_STORE], (r) => {
           const e = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError;
           if (e) storage.error = e.message;
           done(r);
@@ -204,11 +205,13 @@
           if (g !== countGen) { countGen = g; pendingAdds = {}; pendingFresh = {}; } // a reset elsewhere: unsaved increments here are from before it
         }
         if (changes.dck_counts) adoptCounts(changes.dck_counts.newValue);
+        if (changes[XM_STORE]) { xmAdopt(changes[XM_STORE].newValue); xmRedraw(); }
         if (!changes.dck_rev || myRevs.indexOf(changes.dck_rev.newValue) >= 0) return;
         const s = changes.dck_settings;
         const m = changes.dck_memories;
         if (s && s.newValue) settings = migrateSettings(s.newValue);
         if (m && Array.isArray(m.newValue)) memories = cleanMemories(m.newValue);
+        if (xmActive && (!settings.enabled || !settings.memoryEnabled)) xmLock();
         const editing = ui.editingId !== null || ui.editingSnippetId !== null || ui.editingMemory !== null || ui.categoryEdit !== null;
         ui.editingId = null; ui.editingSnippetId = null; ui.editingMemory = null; ui.categoryEdit = null; ui.dragPrompt = null;
         applyFold();
@@ -221,6 +224,7 @@
     } catch (e) { logEvent('Could not watch for changes from other tabs'); }
   }
   function commit() {
+    if (xmActive && (!settings.enabled || !settings.memoryEnabled)) xmLock();
     save();
     applyFold(); // keeps the reasoning fold in step with the On switch and the Collapse reasoning setting
     refreshAll(true);
@@ -282,8 +286,9 @@
     if (!text.trim()) { if (force) toast('Type a message first'); return false; }
     if (alreadyHasContext(text)) { if (force) toast('Context is already in the message'); return false; }
     const count = chatCount();
-    if (!force && !shouldInject(settings, count, memories)) return false;
-    const prefix = buildPrefix(settings, memories, text, count, force, ctxFor(count));
+    const effective = xmSettings(text);
+    if (!force && !shouldInject(effective, count, memories)) return false;
+    const prefix = buildPrefix(effective, memories, text, count, force, ctxFor(count));
     if (!prefix) { if (force) toast('Nothing to insert - switch on a prompt or add a memory note'); return false; }
     setNativeValue(el, prefix + text);
     logEvent('Context inserted (' + prefix.length + ' chars, message #' + count + ')');
@@ -502,7 +507,7 @@
   function currentSummary() {
     const el = getComposer();
     const text = el ? stripContext(el.value) : '';
-    return summarize(settings, memories, text, chatCount());
+    return summarize(xmSettings(text), memories, text, chatCount());
   }
 
   function renderStrip(sum) {
@@ -769,7 +774,8 @@
       return;
     }
     const count = getCount(p);
-    if (!shouldInject(settings, count, memories)) {
+    const effective = xmSettings(el.value);
+    if (!shouldInject(effective, count, memories)) {
       watchSend(el);
       return;
     }
@@ -787,7 +793,7 @@
     }
 
     // Hidden mode: attach the context and send in one step; the inserted block is hidden in the chat view.
-    const prefix = buildPrefix(settings, memories, el.value, count, false, ctxFor(count));
+    const prefix = buildPrefix(effective, memories, el.value, count, false, ctxFor(count));
     if (!prefix) { watchSend(el); return; }
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -1206,6 +1212,204 @@
     body.append(newButton('New prompt', () => { ui.editingId = NEW_ITEM; render(); }), categoryButton('prompts'));
   }
 
+
+  // ---------- Experimental persistent memory ----------
+  const XM = globalThis.DCK_LIB;
+  const XM_STORE = 'dck_memory_profiles';
+  let xmProfiles = [], xmActive = '', xmReview = false, xmBusy = false;
+  // The profile is deliberately not restored on reload. DeepSeek's account identity is not reliably exposed.
+  function xmCurrent() { return xmProfiles.find(p => p.name === xmActive) || XM.xmEmpty(); }
+  function xmEnabled() { return !!(xmActive && settings.enabled && settings.memoryEnabled); }
+  function xmSettings(text) {
+    if (!xmEnabled()) return settings;
+    return { ...settings, prompts: [...settings.prompts, { id: 'experimental-memory-runtime', name: 'Experimental memory', enabled: true, schedule: 'always', text: XM.xmPrompt(xmCurrent(), stripContext(text), location.pathname) }] };
+  }
+  function xmRedraw() {
+    if (ui.drawer && ui.tab === 'memory' && ui.editingMemory === null && ui.categoryEdit === null && !ui.preview) render();
+    refreshAll(true);
+  }
+  function xmAdopt(value) {
+    xmProfiles = XM.xmCleanStore(value);
+    if (xmActive && !xmProfiles.some(p => p.name === xmActive)) xmLock();
+  }
+  async function xmMutate(fn) {
+    // Fail closed rather than silently overwriting a second tab's concurrent changes.
+    if (!navigator.locks || !navigator.locks.request) throw new Error('Web Locks unavailable; experimental memory cannot safely write');
+    return navigator.locks.request('dck_experimental_memory', async () => {
+      const r = await storeGet([XM_STORE]);
+      const next = fn(XM.xmCleanStore(r[XM_STORE]));
+      await storePut({ [XM_STORE]: next });
+      xmAdopt(next);
+    });
+  }
+  async function xmAction(fn) {
+    if (xmBusy) return;
+    xmBusy = true;
+    try { await fn(); }
+    catch (e) { toast(e.message || 'Experimental memory operation failed'); }
+    finally { xmBusy = false; xmRedraw(); }
+  }
+  function xmChangeProfile(fn) {
+    const name = xmActive;
+    return xmMutate(list => {
+      const i = list.findIndex(p => p.name === name);
+      if (!name || i < 0 || name !== xmActive || !xmEnabled()) throw new Error('Memory profile is no longer active');
+      list[i] = { name, ...fn(list[i]) };
+      return list;
+    });
+  }
+  function xmActivate(name) {
+    return xmAction(async () => {
+      name = XM.xmProfileName(name);
+      if (!name) throw new Error('Use a profile name of 1–40 letters, digits, spaces, dots, underscores or hyphens');
+      if (!settings.enabled || !settings.memoryEnabled) throw new Error('Enable Kit and Use memory first');
+      if (!window.confirm('Use local memory profile "' + name + '" in this tab? Its recalled data will be sent to DeepSeek with your messages. Lock before switching accounts.')) return;
+      await xmMutate(list => {
+        if (!list.some(p => p.name === name)) {
+          if (list.length >= XM.XM_LIMITS.profiles) throw new Error('Profile limit reached; delete a profile first');
+          list.push({ name, ...XM.xmEmpty() });
+        }
+        return list;
+      });
+      xmActive = name; xmReview = false;
+    });
+  }
+  function xmLock() {
+    xmActive = ''; xmReview = false;
+    // A visible-mode draft may still contain a previously assembled profile.
+    const el = getComposer();
+    if (el && alreadyHasContext(el.value)) setNativeValue(el, stripContext(el.value));
+  }
+  function xmAssistantBlock(pre) {
+    return !!pre.closest('.ds-message') && !!pre.closest('.ds-markdown') && !pre.closest('.ds-think-content, #dck-drawer, .dck-vis, .dck-mdprev, .ds-message--user, .ds-user-message, [data-message-author-role="user"], [data-message-role="user"], [data-role="user"]');
+  }
+  function xmProposals() {
+    const path = location.pathname;
+    if (!XM.XM_PATH.test(path) || !xmEnabled()) return [];
+    const seen = new Set(xmCurrent().reviewed), out = [];
+    for (const pre of SITE.codeBlocks()) {
+      if (SITE.blockLang(pre) !== 'dck-memory' || !xmAssistantBlock(pre) || SITE.blockBusy(pre)) continue;
+      const p = XM.xmProposal(pre.textContent || '');
+      if (!p) continue;
+      const id = JSON.stringify([path, p]);
+      if (seen.has(id)) continue;
+      seen.add(id); out.push({ id, path, p });
+      if (out.length >= 30) break;
+    }
+    return out;
+  }
+  function xmVisibleArchive() {
+    const path = location.pathname;
+    if (!XM.XM_PATH.test(path)) return [];
+    const out = [];
+    for (const m of SITE.chatMessages()) {
+      const role = m.getAttribute('data-message-author-role') || m.getAttribute('data-message-role') || m.getAttribute('data-role');
+      if (role === 'system') continue;
+      const md = [...m.querySelectorAll('.ds-markdown')].filter(n => !n.closest('.ds-think-content, .dck-vis, .dck-mdprev') && !n.parentElement.closest('.ds-markdown'));
+      const assistant = role === 'assistant' || (role !== 'user' && md.length > 0);
+      let value;
+      if (assistant) {
+        value = md.map(n => {
+          const copy = n.cloneNode(true);
+          copy.querySelectorAll('pre, .md-code-block, .ds-think-content, .dck-vis, .dck-mdprev, button, [data-dck-act]').forEach(el => el.remove());
+          return [...copy.childNodes].map(el => el.textContent).join('\n');
+        }).join('\n');
+      } else {
+        const first = SITE.firstText(m);
+        if (role !== 'user' && !(first && SITE.userMessageText(first))) continue;
+        value = stripContext(m.textContent || '');
+      }
+      value = XM.xmText(value, 1800);
+      if (value) out.push({ path, role: assistant ? 'assistant' : 'user', value });
+    }
+    return out.slice(-XM.XM_LIMITS.archive);
+  }
+  function xmBtn(label, fn, cls = '') {
+    return h('button', { type: 'button', class: 'dck-btn ' + cls, onclick: fn }, label);
+  }
+  function xmSource(path) {
+    return XM.XM_PATH.test(path || '') ? h('a', { href: path, target: '_blank', rel: 'noopener noreferrer' }, 'Source chat') : null;
+  }
+  function renderExperimentalMemory(body) {
+    body.append(group('Experimental memory'));
+    const panel = h('div', { class: 'dck-card dck-editor', 'data-dck-experimental-memory': '' });
+    body.append(panel);
+    if (!xmActive) {
+      const name = h('input', { placeholder: 'Local profile name', 'aria-label': 'Local memory profile name', maxLength: 40 });
+      panel.append(h('div', { class: 'dck-sub' }, 'Off until you unlock a named local profile in this tab. Lock before changing DeepSeek accounts. Existing manual notes are unaffected.'),
+        name, xmBtn('Unlock memory profile', () => xmActivate(name.value), 'primary'));
+      if (xmProfiles.length) {
+        const select = h('select', { 'aria-label': 'Saved memory profiles' }, h('option', { value: '' }, 'Choose saved profile'), xmProfiles.map(p => h('option', { value: p.name }, p.name)));
+        select.addEventListener('change', () => { name.value = select.value; });
+        panel.append(select);
+      }
+      return;
+    }
+    const p = xmCurrent();
+    panel.append(h('div', { class: 'dck-name' }, 'Profile: ' + xmActive),
+      h('div', { class: 'dck-sub' }, xmEnabled() ? p.notes.length + ' notes · ' + p.archive.length + ' excerpts · up to 800 estimated recall tokens/message' : 'Paused by Kit or Use memory'),
+      xmBtn('Lock memory profile', () => { xmLock(); xmRedraw(); }));
+    if (!xmEnabled()) return;
+    panel.append(h('div', { class: 'dck-actions' },
+      xmBtn('Review proposals', () => { xmReview = !xmReview; xmRedraw(); }),
+      xmBtn('Archive visible messages', () => {
+        const entries = xmVisibleArchive();
+        if (!entries.length) { toast('No visible messages to archive'); return; }
+        if (!window.confirm('Archive ' + entries.length + ' currently loaded message excerpts? Stop generation first. Oldest excerpts may be replaced when the 80-entry limit is reached.')) return;
+        xmAction(() => xmChangeProfile(old => XM.xmArchive(old, entries, Date.now())));
+      })));
+    if (xmReview) {
+      const proposals = xmProposals();
+      panel.append(h('div', { class: 'dck-sub' }, proposals.length ? 'Review suggestions from the visible conversation. Verify each against what you actually said.' : 'No unreviewed valid proposals in this conversation.'));
+      for (const item of proposals) {
+        const before = p.notes.find(n => n.key === item.p.key);
+        const value = item.p.action === 'upsert' ? h('textarea', { value: item.p.value, rows: 3, maxLength: 600, 'aria-label': 'Proposed memory ' + item.p.key }) : null;
+        const scope = value ? h('select', { 'aria-label': 'Memory scope ' + item.p.key }, h('option', {value:'relevant', selected:item.p.scope==='relevant'},'Relevant'), h('option',{value:'core',selected:item.p.scope==='core'},'Core')) : null;
+        const review = approve => xmAction(() => xmChangeProfile(old => {
+          if (location.pathname !== item.path || !xmProposals().some(x => x.id === item.id)) throw new Error('Proposal is no longer available; reopen review');
+          if (old.reviewed.includes(item.id)) throw new Error('Proposal was already reviewed');
+          const current = old.notes.find(n => n.key === item.p.key);
+          if (approve && JSON.stringify(current || null) !== JSON.stringify(before || null)) throw new Error('Memory changed in another tab; review again');
+          let next = XM.xmCleanProfile(old);
+          if (approve) next = XM.xmApply(next, value ? { ...item.p, value: value.value, scope: scope.value } : item.p, item.path, Date.now());
+          next.reviewed = [...next.reviewed, item.id].slice(-XM.XM_LIMITS.reviewed);
+          return next;
+        }));
+        panel.append(h('div', { class: 'dck-card dck-editor' },
+          h('div', { class: 'dck-name' }, item.p.action + ': ' + item.p.key),
+          before ? h('div', { class: 'dck-sub' }, 'Current: ' + before.value) : null,
+          value, scope, h('div', { class: 'dck-actions' }, xmBtn('Approve', () => review(true), 'primary'), xmBtn('Dismiss', () => review(false)))));
+      }
+    }
+    const notes = h('details', {}, h('summary', {}, 'Saved notes (' + p.notes.length + ')'));
+    for (const n of p.notes) {
+      const value = h('textarea', { value: n.value, rows: 2, maxLength: 600, 'aria-label': 'Saved memory ' + n.key });
+      const scope = h('select', { 'aria-label': 'Saved scope ' + n.key }, h('option',{value:'relevant',selected:n.scope==='relevant'},'Relevant'),h('option',{value:'core',selected:n.scope==='core'},'Core'));
+      const change = action => xmAction(() => xmChangeProfile(old => {
+        if (JSON.stringify(old.notes.find(x => x.key === n.key)) !== JSON.stringify(n)) throw new Error('Memory changed; reopen it');
+        return XM.xmApply(old, action === 'delete' ? {action,key:n.key} : {action,key:n.key,value:value.value,scope:scope.value}, n.path, Date.now());
+      }));
+      notes.append(h('div', {class:'dck-card dck-editor'}, h('div',{class:'dck-name'},n.key),value,scope,xmSource(n.path),
+        h('div',{class:'dck-actions'},xmBtn('Save note',()=>change('upsert')),xmBtn('Delete note',()=>{if(window.confirm('Delete this note? Related archive excerpts may still contain it.')) change('delete');},'danger'))));
+    }
+    const archive = h('details', {}, h('summary', {}, 'Archived excerpts (' + p.archive.length + ')'));
+    const search = h('input', {placeholder:'Search archive', 'aria-label':'Search archived memory'});
+    const results = h('div', {});
+    const draw = () => {
+      results.replaceChildren();
+      const q = search.value.trim().toLowerCase();
+      for (const n of p.archive.filter(n => !q || n.value.toLowerCase().includes(q))) {
+        results.append(h('div',{class:'dck-card'},h('div',{class:'dck-name'},n.role),h('div',{class:'dck-sub'},n.value),xmSource(n.path),
+          xmBtn('Delete excerpt',()=>xmAction(()=>xmChangeProfile(old=>({...XM.xmCleanProfile(old),archive:old.archive.filter(x=>!(x.path===n.path&&x.role===n.role&&x.value===n.value))}))), 'danger')));
+      }
+    };
+    search.addEventListener('input', draw); draw(); archive.append(search,results);
+    panel.append(notes,archive,
+      h('div',{class:'dck-actions'},xmBtn('Export profile',()=>saveFile('deepseek-memory-'+xmActive+'.json',JSON.stringify(p,null,2),'application/json')),
+        xmBtn('Delete profile',()=>{ if (!window.confirm('Delete this profile, its notes and archive on this device? Original DeepSeek chats are not deleted.')) return;
+          const name=xmActive; xmAction(async()=>{await xmMutate(list=>list.filter(x=>x.name!==name));xmLock();});},'danger')));
+  }
+
   // ---------- Memory tab ----------
   const STATUS_INFO = {
     included: { label: 'In next message', cls: 'on' },
@@ -1226,7 +1430,7 @@
   function updateMemoryStatus() {
     if (!ui.drawer || ui.tab !== 'memory') return;
     const text = memoryTexts();
-    const usage = memoryUsage(settings, memories, text, { sentCount: chatCount() });
+    const usage = memoryUsage(xmSettings(text), memories, text, { sentCount: chatCount() });
     ui.drawer.querySelectorAll('.dck-status').forEach((n) => {
       const info = STATUS_INFO[usage.status[Number(n.getAttribute('data-mi'))]] || STATUS_INFO.idle;
       n.className = 'dck-status ' + info.cls;
@@ -1301,6 +1505,7 @@
     }
     if (!memories.length) body.append(h('div', { class: 'dck-hint' }, 'No notes yet.'));
     body.append(newButton('New note', () => { ui.editingMemory = NEW_ITEM; render(); }), categoryButton('memory'));
+    renderExperimentalMemory(body);
     updateMemoryStatus();
   }
 
@@ -1594,8 +1799,9 @@
     const el = getComposer();
     const text = el ? stripContext(el.value) : '';
     const count = chatCount();
-    const due = shouldInject(settings, count, memories);
-    return { due: due, text: buildPrefix(settings, memories, text, count, !due, ctxFor(count)) };
+    const effective = xmSettings(text);
+    const due = shouldInject(effective, count, memories);
+    return { due: due, text: buildPrefix(effective, memories, text, count, !due, ctxFor(count)) };
   }
 
   function renderPreview(drawer) {
@@ -1675,6 +1881,8 @@
           type: 'button', class: 'dck-btn danger',
           onclick: () => {
             if (!window.confirm('Reset all Kit settings, prompts, memory and snippets?')) return;
+            xmLock();
+            if (xmProfiles.length) xmAction(() => xmMutate(() => []));
             settings = migrateSettings({}); memories = []; ui.editingMemory = null; resetCounts(); resetFab(); ui.editingId = null; ui.editingSnippetId = null; commit(); syncAll(); render();
           },
         }, 'Reset all'));
