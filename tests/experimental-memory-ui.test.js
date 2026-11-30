@@ -107,5 +107,41 @@ async function boot() {
     assert.equal(a.d.querySelectorAll('[data-dck-memory-card]').length,0);
     assert.equal(a.d.querySelectorAll('[data-dck-memory-source]').length,0);
   } finally {a.w.close();}
+  a=await boot();
+  try {
+    a.drawer.querySelector('[aria-label="Local memory profile name"]').value='NewChat';
+    await a.click('Unlock memory profile');
+    a.drawer.querySelector('[aria-label="Automatically save memories"]').click();await sleep(60);
+    const composer=a.d.querySelector('#composer');
+    for(const m of a.d.querySelectorAll('.ds-message'))m.remove();
+    a.w.history.pushState({},'','/');
+    await sleep(600);
+    a.ta.value='I like burgers.';
+    await a.click('Insert now');
+    const submit=a.d.querySelector('#composer button');
+    submit.addEventListener('click',()=>{
+      // Transition before the general counter can recognize the send. User bubble
+      // does not use .ds-message and has a separate branch-label toolbar.
+      a.w.history.pushState({},'','/a/chat/s/burgers');
+      a.ta.value='';
+      const bubble=a.d.createElement('div');bubble.className='fbb737a4';
+      const text=a.d.createElement('span');text.textContent='I like burgers.';
+      const tools=a.d.createElement('div');tools.setAttribute('role','toolbar');tools.textContent='2 / 2';
+      bubble.append(text,tools);composer.before(bubble);
+      const reply=a.d.createElement('div');reply.className='ds-message';
+      const md=a.d.createElement('div');md.className='ds-markdown';
+      const box=a.d.createElement('div');box.className='md-code-block';
+      const head=a.d.createElement('div');const copy=a.d.createElement('button');copy.textContent='Copy';head.append(copy);
+      const pre=a.d.createElement('pre'),code=a.d.createElement('code');code.className='language-dck-memory';
+      code.textContent=JSON.stringify({action:'upsert',key:'preferences.food',value:'Likes burgers',scope:'core'});
+      pre.append(code);box.append(head,pre);md.append(box);reply.append(md);composer.before(reply);
+      // Simulate an idle host icon that the composer selector does not recognize.
+      submit.remove();
+    },{once:true});
+    submit.click();
+    await sleep(3200);
+    assert.equal(disk.dck_memory_profiles.find(p=>p.name==='NewChat').notes[0]?.value,'Likes burgers','new chat with separate user bubble and unknown idle icon auto-saves');
+    assert.ok(a.d.querySelector('[data-dck-memory-card]').textContent.includes('saved automatically'));
+  } finally {a.w.close();}
   console.log('Experimental memory UI passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

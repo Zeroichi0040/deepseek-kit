@@ -238,6 +238,7 @@
   setInterval(() => {
     const p = location.pathname;
     if (p !== lastPath) {
+      if (xmAuto && xmAuto.bound && p !== xmAuto.bound) xmAutoStop('chat changed');
       if (lastPath === '/' && p !== '/') {
         if (newChatCount > 0) addCount(p, newChatCount, true);
         newChatCount = 0;
@@ -1359,42 +1360,70 @@
     xmAuto = null;
     const serial = ++xmSendSerial;
     if (!xmEnabled() || !xmCurrent().autoSave || !alreadyHasContext(text) || !text.includes('Instructions (Experimental memory):')) return null;
-    return { name:xmActive, serial, path, text:messageText(text), oldMessages:new Set(SITE.chatMessages()), oldPaths:new Set(Object.keys(counts)), started:Date.now() };
+    // Track the actual send attempt immediately, independently of the message counter.
+    // A newly rendered exact user message is still required before any save is possible.
+    const el = getComposer();
+    const oldUsers = new Set(SITE.memoryUserMessages().map(x=>x.el));
+    const oldBlocks = new Set(SITE.codeBlocks());
+    const oldProposals = new Set([...oldBlocks].filter(pre=>SITE.blockLang(pre)==='dck-memory').map(pre=>pre.textContent || ''));
+    xmAuto = { name:xmActive, serial, path, text:messageText(text), el, oldUsers, oldBlocks, oldProposals,
+      oldPaths:new Set(Object.keys(counts)), started:Date.now(), bound:XM.XM_PATH.test(path)?path:'', confirmed:false };
+    logEvent('Memory auto-save: tracking send');
+    return xmAuto;
   }
   function xmArm(tracked,destination) {
-    if (!xmEnabled() || !xmCurrent().autoSave || tracked.name !== xmActive || tracked.serial !== xmSendSerial) return;
-    xmAuto = { ...tracked, bound:destination || (XM.XM_PATH.test(tracked.path) ? tracked.path : '') };
+    if (!xmEnabled() || !xmCurrent().autoSave || xmAuto !== tracked || tracked.name !== xmActive || tracked.serial !== xmSendSerial) return;
+    if (destination && tracked.bound && destination !== tracked.bound) { xmAuto=null; return; }
+    if (destination) tracked.bound=destination;
+    tracked.confirmed=true;
   }
-  function xmIsUser(m) {
-    const role = m.getAttribute('data-message-author-role') || m.getAttribute('data-message-role') || m.getAttribute('data-role');
-    if (role) return role === 'user';
-    const first = SITE.firstText(m);
-    return !!first && SITE.userMessageText(first);
+  function xmAutoStop(reason) {
+    if (xmAuto) logEvent('Memory auto-save: '+reason);
+    xmAuto=null;
   }
   function xmAutoResponse() {
-    const a = xmAuto, path = location.pathname;
+    const a = xmAuto, path = location.pathname, now=Date.now();
     if (!a) return null;
-    if (!xmEnabled() || !xmCurrent().autoSave || a.name !== xmActive || a.serial !== xmSendSerial || Date.now()-a.started > 300000) { xmAuto=null; return null; }
-    if (a.bound && a.bound !== path) { xmAuto=null; return null; }
+    if (!xmEnabled() || !xmCurrent().autoSave || a.name !== xmActive || a.serial !== xmSendSerial || now-a.started > 300000) { xmAutoStop('tracking expired or disabled'); return null; }
+    if (a.bound && a.bound !== path) { xmAutoStop('chat changed'); return null; }
     if (!XM.XM_PATH.test(path)) return null;
-    if (!a.bound && a.oldPaths.has(path)) { xmAuto=null; return null; }
-    const messages = SITE.chatMessages();
-    const user = messages.filter(xmIsUser).at(-1);
-    if (!user || a.oldMessages.has(user) || messageText(user.textContent || '') !== a.text) return null;
-    if (!a.bound) a.bound = path;
-    const last = messages.at(-1);
-    if (!last || last === user || a.oldMessages.has(last) || xmIsUser(last) || messages.indexOf(last) <= messages.indexOf(user)) return null;
-    if (a.response && a.response !== last) { xmAuto=null; return null; }
-    a.response=last;
-    const el = getComposer(), state = el && SITE.sendControl(el,true).state;
-    if (!['ready','disabled'].includes(state)) {
-      // A new generation after the original reply was idle is not the confirmed send's response.
-      if (a.idleAt && state === 'stop') xmAuto=null;
+    if (!a.bound && a.oldPaths.has(path)) { xmAutoStop('existing chat opened'); return null; }
+    const users = SITE.memoryUserMessages();
+    const matching = users.filter(u => !a.oldUsers.has(u.el) &&
+      (messageText(u.text) === a.text || u.fragments.some(t=>messageText(t)===a.text)));
+    // Nested wrappers may describe the same bubble; the innermost matching one comes last.
+    const user = matching.at(-1)?.el;
+    if (!user) {
+      if (now-a.started > 12000) xmAutoStop('no matching newly rendered user message');
       return null;
     }
-    if (!a.idleAt) a.idleAt=Date.now();
-    if (Date.now()-a.idleAt > 4500) { xmAuto=null; return null; }
-    return last;
+    const laterUser = users.some(u=>u.el!==user && !u.el.contains(user) && !user.contains(u.el) && (user.compareDocumentPosition(u.el)&Node.DOCUMENT_POSITION_FOLLOWING));
+    if (laterUser) { xmAutoStop('a newer user message appeared'); return null; }
+    // For a home-to-chat transition, require either the regular send acknowledgement or
+    // the original composer to have cleared, in addition to the exact visible user text.
+    if (!a.confirmed && !boxCleared(a.el)) return null;
+    if (!a.bound) a.bound=path;
+    if (!a.userSeen) { a.userSeen=true; logEvent('Memory auto-save: matched new user message'); }
+    const candidates=SITE.codeBlocks().filter(pre=>SITE.blockLang(pre)==='dck-memory' && xmAssistantBlock(pre) &&
+      !a.oldBlocks.has(pre) && !a.oldProposals.has(pre.textContent || '') &&
+      (user.compareDocumentPosition(pre)&Node.DOCUMENT_POSITION_FOLLOWING));
+    if (!candidates.length) return null;
+    const response=candidates.at(-1).closest('.ds-message');
+    if (!response) return null;
+    if (a.response && a.response !== response) { xmAutoStop('reply changed'); return null; }
+    a.response=response;
+    const el=getComposer(), state=el && SITE.sendControl(el,true).state;
+    if (state==='stop') {
+      if (a.idleAt) xmAutoStop('generation restarted');
+      return null;
+    }
+    // The native copy control is also completion evidence when a site's composer icon
+    // cannot be recognized. Never treat an unknown icon alone as completion.
+    const copyReady=candidates.every(pre=>!!SITE.copyButton(pre) && !SITE.blockBusy(pre));
+    if (!['ready','disabled'].includes(state) && !copyReady) return null;
+    if (!a.idleAt) a.idleAt=now;
+    if (now-a.idleAt>6500) { xmAutoStop('settled reply window expired'); return null; }
+    return response;
   }
   function xmCardBox(pre) {
     const box = pre.closest('.md-code-block');
@@ -1457,13 +1486,14 @@
       st.card.setAttribute('data-theme',pageIsDark()?'dark':'light');
       if (!st.card.isConnected || st.card.previousElementSibling!==box) box.after(st.card);
       if (!box.hasAttribute('data-dck-memory-source')) box.setAttribute('data-dck-memory-source','');
-      if (response && response.contains(pre) && !reviewed && p.action==='upsert' && now-st.changed>=1500) readyAuto.push({item,before});
+      if (response && response.contains(pre) && xmAuto && !xmAuto.oldBlocks.has(pre) && !xmAuto.oldProposals.has(raw) && !reviewed && p.action==='upsert' && now-st.changed>=1500) readyAuto.push({item,before});
     }
     for (const [pre,st] of xmCards) if (!live.has(pre) || !pre.isConnected) {xmDropCard(st);xmCards.delete(pre);}
     // Fail closed if there are multiple proposals in a response, even if only one is currently valid.
     if (!xmBusy && xmAuto && response && readyAuto.length === 1 && SITE.codeBlocks(response).filter(pre=>SITE.blockLang(pre)==='dck-memory').length===1) {
       const {item,before}=readyAuto[0];
       xmAuto=null;
+      logEvent('Memory auto-save: saving settled proposal');
       xmReviewProposal(item,before,item.p,true,true);
     }
   }

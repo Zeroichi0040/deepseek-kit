@@ -336,7 +336,22 @@
     return !!message && !message.querySelector('.ds-markdown, .ds-think-content, textarea');
   }
 
-  const api = { questionBlockKey, userMessageText, sendControl,
+  // User content may live in a separate bubble or alongside toolbar/branch labels.
+  // Exclude assistant markdown and reasoning, and never match toolbar text as a user message.
+  function memoryUserMessages(doc = document) {
+    const sel = '.ds-message, .ds-message--user, .ds-user-message, .fbb737a4, [data-message-author-role="user"], [data-message-role="user"], [data-role="user"]';
+    const nodes = [...doc.querySelectorAll(sel)].filter(el => !el.closest(OURS + ', .ds-markdown, .ds-think-content, textarea') && !el.querySelector('textarea'));
+    return nodes.map(el => {
+      const explicit = el.matches('.ds-message--user, .ds-user-message, .fbb737a4, [data-message-author-role="user"], [data-message-role="user"], [data-role="user"]');
+      const role = el.getAttribute('data-message-author-role') || el.getAttribute('data-message-role') || el.getAttribute('data-role');
+      if (role === 'assistant' || role === 'system' || (!explicit && el.querySelector('.ds-markdown, .ds-think-content'))) return null;
+      const pieces = textNodes(el, n => !!n.nodeValue.trim() && userMessageText(n) &&
+        !n.parentElement.closest('button, [role="button"], [data-dck-act], svg, [aria-hidden="true"], [role="toolbar"]'));
+      if (!pieces.length) return null;
+      return { el, text: pieces.map(n=>n.nodeValue).join(''), fragments: pieces.map(n=>n.nodeValue) };
+    }).filter(Boolean);
+  }
+  const api = { questionBlockKey, userMessageText, memoryUserMessages, sendControl,
     BLOCK_SEL, oncePerFrame, textNodes, findByText, firstText, composer, chatMessages, sendButton, composerBox, toolbarPills,
     buttonAppearance, copyButton, codeBlocks, affectedCodeBlocks, blockBox, blockLang, blockBusy, reasoningBlocks, blockOfHeader, blockKey, blockIsOpen, blockLabel, blockLive, blockThoughtLength, probe,
   };
