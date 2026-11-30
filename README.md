@@ -272,3 +272,8 @@ The suite covers pure logic, DeepSeek page finders, UI behavior, question forms,
 ---
 
 DeepSeek Kit is an independent open-source project. DeepSeek and related product names are trademarks of their respective owners.
+
+
+### Automatic memory (opt-in)
+
+In Memory, enable **Automatic memory** to let the model propose durable notes in normal replies. Inline cards allow approval, dismissal, and session-local undo for saved upserts. Enable **Automatically save memories** separately to save eligible new suggestions and updates to automatically created, enabled notes; manual notes and deletion requests always need approval. Invalid blocks are never saved and can be revealed for debugging. Core proposals create Always notes; relevant proposals create When mentioned notes. Updates preserve the existing note's schedule, category and enabled state. All notes share the existing memory list, token budget, scheduling, backup and local extension storage. They are not separated by DeepSeek account. Experimental profile data is left untouched and not imported. The feature does not archive conversations or perform semantic recall. No extra requests or permissions are needed. Undo is guarded against newer edits; older proposals are never automatically saved merely by opening a chat.

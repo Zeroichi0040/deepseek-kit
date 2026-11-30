@@ -396,3 +396,19 @@ html[data-dck-fold] [style*="--collapsible-area-title-height"]:has(> .ds-think-c
 /* Large question forms: keep long model text inside the card. */
 .dck-ask-page { min-width: 0; }
 .dck-ask-title, .dck-ask-qtext, .dck-ask-optlabel, .dck-ask-optdesc { overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* Automatic memory inline cards share the visual card theme, not its iframe behavior. */
+[data-dck-memory-source]:not([data-dck-memory-open]) { display: none !important; }
+.dck-memory-pending { display: flex; align-items: center; gap: 8px; color: var(--v-muted); min-height: 20px; }
+.dck-memory-pending .dck-visph-dot { flex: 0 0 8px; }
+.dck-memory-inline { min-height: 0; }
+.dck-memory-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 7px; font-size: 13px; color: var(--v-text); }
+.dck-memory-title { display: flex; align-items: center; gap: 7px; font-weight: 600; }
+.dck-memory-key { font-size: 11px; color: var(--v-muted); overflow-wrap: anywhere; }
+.dck-memory-prior { color: var(--v-muted); text-decoration: line-through; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dck-memory-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dck-memory-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.dck-memory-actions:empty { display: none; }
+.dck-memory-btn { cursor: pointer; border: 1px solid var(--v-border); background: var(--v-surface); color: var(--v-text); border-radius: 7px; padding: 5px 12px; font: inherit; }
+.dck-memory-btn:hover { border-color: var(--v-muted); }
+.dck-memory-btn:focus-visible { outline: 2px solid var(--v-c1); outline-offset: 2px; }
