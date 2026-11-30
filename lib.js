@@ -874,7 +874,7 @@
     const p=xmProposal(JSON.stringify(proposal));
     if(!p) throw new Error('Invalid memory proposal');
     if(reviewed.includes(id)) throw new Error('Proposal was already reviewed');
-    const next=cleanMemories(notes),before=xmFind(next,p.key);
+    const next=cleanMemories(notes),before=approve?xmFind(next,p.key):null;
     if(approve&&!xmSame(before,expected)) throw new Error('Memory changed in another tab; review again');
     if(auto&&(!approve||p.action!=='upsert'||(before&&(!before.automatic||!before.enabled)))) throw new Error('This proposal needs manual approval');
     let after=before;

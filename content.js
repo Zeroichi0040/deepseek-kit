@@ -52,7 +52,7 @@
   let settings = migrateSettings({});
   let memories = [];
   const clone = value=>JSON.parse(JSON.stringify(value));
-  let noteBase=[], noteSaves=0;
+  let noteBase=[], settingsBase=null, noteSaves=0;
   const ui = { drawer: null, strip: null, tab: 'prompts', editingId: null, editingSnippetId: null, editingMemory: null, categoryEdit: null, dragPrompt: null, settingsOpen: null, helpOpen: null, search: '', showAllVars: false, preview: null, diagAll: false, diagEvents: false };
   let bypass = false; // true while we dispatch our own Enter
   let counts = {}; // messages sent per chat path, saved so a page refresh does not forget them
@@ -171,6 +171,7 @@
         r = r && typeof r === 'object' ? r : {};
         fabPos = cleanFab(r.dck_fab);
         settings = migrateSettings(r.dck_settings);
+        settingsBase=clone(settings);
         memories = cleanMemories(r.dck_memories);
         noteBase=clone(memories);memoryReviewed=XM.xmReviewed(r.dck_memory_reviewed);
         const dirty = hasLegacyKeys(r.dck_settings);
@@ -193,29 +194,36 @@
   function rememberRev(rev){
     myRevs.push(rev);if(myRevs.length>20)myRevs.shift();
   }
-  function save(replaceNotes=false,resetReview=false) {
+  function save(replaceNotes=false,resetReview=false,replaceSettings=false) {
     const rev=newId();rememberRev(rev);
-    const base=clone(noteBase), desired=clone(memories), nextSettings=clone(settings);
+    const base=clone(noteBase), nextSettings=clone(settings), previousSettings=settingsBase||{};
+    settingsBase=clone(nextSettings);
     const old=new Map(base.map(n=>[n.id,n]));
-    for(const n of desired)if(old.has(n.id)&&JSON.stringify(n)!==JSON.stringify(old.get(n.id)))n.memoryRev=newId();
-    memories=desired;noteBase=clone(desired);
+    for(const n of memories)if(old.has(n.id)&&JSON.stringify(n)!==JSON.stringify(old.get(n.id)))n.memoryRev=newId();
+    const desired=cleanMemories(clone(memories));noteBase=clone(desired);
     if(!navigator.locks?.request){
       storeSet({dck_settings:nextSettings,dck_memories:desired,dck_rev:rev,...(resetReview?{dck_memory_reviewed:[]}: {})});
       return;
     }
     noteSaves++;
     navigator.locks.request('dck_notes',async()=>{
-      const r=await storeGet(['dck_memories','dck_memory_reviewed']);
+      const r=await storeGet(['dck_memories','dck_memory_reviewed','dck_settings']);
       const latest=cleanMemories(r.dck_memories);
       let merged;
       try{merged=replaceNotes?desired:XM.mergeMemoryEdits(base,desired,latest);}
       catch(e){toast(e.message);merged=latest;}
-      await storePut({dck_settings:nextSettings,dck_memories:merged,dck_rev:rev,...(resetReview?{dck_memory_reviewed:[]}: {})});
+      const mergedSettings=replaceSettings||!r.dck_settings||hasLegacyKeys(r.dck_settings)?nextSettings:migrateSettings(r.dck_settings);
+      if(mergedSettings!==nextSettings)for(const k of Object.keys(nextSettings))if(JSON.stringify(previousSettings[k])!==JSON.stringify(nextSettings[k]))mergedSettings[k]=nextSettings[k];
+      await storePut({dck_settings:mergedSettings,dck_memories:merged,dck_rev:rev,...(resetReview?{dck_memory_reviewed:[]}: {})});
       if(noteSaves===1){
         const changed=JSON.stringify(memories)!==JSON.stringify(merged);
-        memories=merged;noteBase=clone(merged);
+        const settingsChanged=JSON.stringify(settings)!==JSON.stringify(mergedSettings);
+        if(settingsChanged)settings=mergedSettings;
+        settingsBase=clone(mergedSettings);
+        if(changed)memories=merged;
+        noteBase=clone(merged);
         memoryReviewed=resetReview?[]:XM.xmReviewed(r.dck_memory_reviewed);
-        if(changed){xmStripDraft();xmRedraw();}
+        if(changed||settingsChanged){if(!xmEnabled())xmCancel();xmStripDraft();xmRedraw();}
       }
     }).catch(e=>storageFailed(e.message)).finally(()=>{noteSaves--;});
   }
@@ -234,7 +242,7 @@
         if (!changes.dck_rev || myRevs.indexOf(changes.dck_rev.newValue) >= 0) return;
         const s = changes.dck_settings;
         const m = changes.dck_memories;
-        if (s && s.newValue) settings = migrateSettings(s.newValue);
+        if (s && s.newValue && !noteSaves) {settings=migrateSettings(s.newValue);settingsBase=clone(settings);}
         if (m && Array.isArray(m.newValue) && !noteSaves) {memories=cleanMemories(m.newValue);noteBase=clone(memories);xmStripDraft();}
         if(!xmEnabled())xmCancel();else if(!settings.memoryAutoSave)xmAuto=null;
         const editing = ui.editingId !== null || ui.editingSnippetId !== null || ui.editingMemory !== null || ui.categoryEdit !== null;
@@ -248,9 +256,10 @@
       });
     } catch (e) { logEvent('Could not watch for changes from other tabs'); }
   }
-  function commit(replaceNotes=false,resetReview=false) {
+  function commit(replaceNotes=false,resetReview=false,replaceSettings=false) {
     if(!xmEnabled())xmCancel();else if(!settings.memoryAutoSave)xmAuto=null;
-    save(replaceNotes,resetReview);
+    if(JSON.stringify(noteBase)!==JSON.stringify(memories))xmStripDraft();
+    save(replaceNotes,resetReview,replaceSettings);
     applyFold(); // keeps the reasoning fold in step with the On switch and the Collapse reasoning setting
     refreshAll(true);
     if (settings.enabled && settings.showInjected === false) scheduleStrip([document.body]);
@@ -1288,6 +1297,8 @@
     const latest = generating ? SITE.chatMessages().at(-1) : null;
     for (const pre of SITE.codeBlocks()) {
       if (SITE.blockLang(pre) !== 'dck-memory' || !xmAssistantBlock(pre) || SITE.blockBusy(pre) || (latest && latest.contains(pre))) continue;
+      const state=xmCards.get(pre);
+      if(!state||Date.now()-state.changed<800||state.raw!==(pre.textContent||''))continue;
       const p = XM.xmProposal(pre.textContent || '');
       if (!p) continue;
       const id = JSON.stringify([path, p]);
@@ -1899,7 +1910,7 @@
         if (!window.confirm('Replace the following data with this backup?\n\n' + summary.join('\n') + '\n\nExport your current data first if you need a recovery copy.')) return;
         if (data.settings) settings = data.settings;
         if (data.memories) memories = data.memories;
-        xmCancel();commit(!!data.memories); syncAll(); render(); toast('Imported');
+        xmCancel();commit(!!data.memories,false,!!data.settings); syncAll(); render(); toast('Imported');
       } catch (err) { toast('Invalid file'); }
       finally { importInput.value = ''; } // also reset after cancellation
     });
@@ -2002,7 +2013,7 @@
           type: 'button', class: 'dck-btn danger',
           onclick: () => {
             if (!window.confirm('Reset all Kit settings, prompts, memory and snippets?')) return;
-            settings = migrateSettings({}); memories = []; memoryReviewed=[]; ui.editingMemory = null; resetCounts(); resetFab(); ui.editingId = null; ui.editingSnippetId = null; commit(true,true); syncAll(); render();
+            settings = migrateSettings({}); memories = []; memoryReviewed=[]; ui.editingMemory = null; resetCounts(); resetFab(); ui.editingId = null; ui.editingSnippetId = null; commit(true,true,true); syncAll(); render();
           },
         }, 'Reset all'));
     } else {
