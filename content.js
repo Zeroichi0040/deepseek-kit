@@ -1485,6 +1485,7 @@
     const label = h('div',{class:'dck-memory-title'},icon(receipt?.status==='saved'?'check':receipt?.status==='dismissed'?'close':'archive',14),title);
     const value = receipt && receipt.status === 'saved' && receipt.after ? receipt.after.value : p.value;
     const prior = !reviewed && before ? h('div',{class:'dck-memory-prior'},before.value) : null;
+    const manualHint = !reviewed && before && (!before.automatic || !before.enabled) ? h('div',{class:'dck-memory-key'},'Existing manual or disabled note · approval required') : null;
     const actions = h('div',{class:'dck-memory-actions'});
     const btn = (label,fn) => h('button',{type:'button',class:'dck-memory-btn',onclick:()=>{if(name===xmSession)fn();}},label);
     if (!reviewed) {
@@ -1493,7 +1494,7 @@
       actions.append(btn('Undo',()=>xmUndo(item,receipt)));
     }
     const body = h('div',{class:'dck-memory-body'},label,h('div',{class:'dck-memory-key'},p.key + (p.scope ? ' · ' + (p.scope==='core'?'Core':'Relevant') : '')),
-      prior, value ? h('div',{class:'dck-memory-value'},value) : null,actions);
+      prior, value ? h('div',{class:'dck-memory-value'},value) : null,manualHint,actions);
     st.card.replaceChildren(body);
   }
   function xmSyncCards(force = false) {
