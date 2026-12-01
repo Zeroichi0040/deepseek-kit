@@ -53,16 +53,13 @@ Prompts that are due are combined in the same context block. **Insert now** igno
 
 ### Memory
 
-Use **New note** to open the note editor and enter a key, value, and category. Categories can be created, renamed, collapsed, or deleted without deleting their notes.
+**Use memory** includes active notes and automatic memory instructions on the first message of each new chat, independent of the Default prompt. **Insert now** can explicitly refresh them in an existing chat. Notes are not repeated on ordinary follow-up messages.
 
-- **Always** notes are eligible for every context insertion.
-- **First message** notes are included once, with the first message of a chat, like a prompt scheduled for the first message. They are sent even when no prompt is due, and **Insert now** includes them regardless of the chat position.
-- **When mentioned** notes are eligible when a word from their key appears in your message.
-- Disable individual notes without deleting them.
-- Set a token budget to limit how much memory can be included. Notes are considered in this order: First message notes that are due (they get only one automatic chance, so they come first), then Always notes, then When mentioned notes. Within each group they keep the order of your list, and what fits is sent in list order. Notes that do not fit are marked **Over budget**.
-- **In next message** means the note will really be sent. Memory only travels with a context insertion, so when nothing is due for the next message (no prompt is scheduled and no First message note is waiting), notes that would otherwise qualify read **Eligible, nothing due**, and the token line under the budget says that no memory is added and how many tokens are eligible. With the Kit switched off, notes read **Paused**.
+Create or edit a note with a title, memory text and category. Categories are collapsible, and search matches titles, values and categories. Previously disabled notes stay inactive until explicitly restored in their editor. All other legacy notes use the first-message schedule. A large-memory warning is shown rather than silently dropping notes.
 
-The token count shown in the Kit is an estimate based on characters, not an exact model tokenizer count.
+DeepSeek can propose changes in inline memory cards. **Automatically save memories** is optional and off by default; it saves eligible new memories and updates to automatically created active notes. Changes to manual or inactive notes and deletions require approval. Undo is available in the current tab and will not overwrite a newer edit.
+
+Memories are stored locally by the extension and shared across DeepSeek accounts in that browser profile. The model receives natural-language facts under `Memories:` with stable IDs for updates. No conversation archive or semantic recall is included.
 
 ### Snippets
 
@@ -274,6 +271,3 @@ The suite covers pure logic, DeepSeek page finders, UI behavior, question forms,
 DeepSeek Kit is an independent open-source project. DeepSeek and related product names are trademarks of their respective owners.
 
 
-### Automatic memory (opt-in)
-
-In Memory, enable **Automatic memory** to let the model propose durable notes in normal replies. Inline cards allow approval, dismissal, and session-local undo for saved upserts. Enable **Automatically save memories** separately to save eligible new suggestions and updates to automatically created, enabled notes; manual notes and deletion requests always need approval. Invalid blocks are never saved and can be revealed for debugging. Core proposals create Always notes; relevant proposals create When mentioned notes. Updates preserve the existing note's schedule, category and enabled state. All notes share the existing memory list, token budget, scheduling, backup and local extension storage. They are not separated by DeepSeek account. Experimental profile data is left untouched and not imported. The feature does not archive conversations or perform semantic recall. No extra requests or permissions are needed. Undo is guarded against newer edits; older proposals are never automatically saved merely by opening a chat.

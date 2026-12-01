@@ -412,3 +412,20 @@ html[data-dck-fold] [style*="--collapsible-area-title-height"]:has(> .ds-think-c
 .dck-memory-btn { cursor: pointer; border: 1px solid var(--v-border); background: var(--v-surface); color: var(--v-text); border-radius: 7px; padding: 5px 12px; font: inherit; }
 .dck-memory-btn:hover { border-color: var(--v-muted); }
 .dck-memory-btn:focus-visible { outline: 2px solid var(--v-c1); outline-offset: 2px; }
+
+/* Dense memory list: one category surface, contiguous rows separated only by a hairline. */
+.dck-memory-controls { padding: 0 10px; }
+.dck-memory-controls .dck-setrow { padding: 8px 0; }
+.dck-memory-controls .dck-setrow + .dck-setrow { border-top: 1px solid var(--k-line); }
+.dck-memory-list-head { display:flex; align-items:center; justify-content:space-between; }
+.dck-memory-list-head .dck-group { margin:0; }
+.dck-memory-list { display:flex; flex-direction:column; gap:6px; }
+#dck-drawer .dck-memory-search { width:100%; min-height:30px; padding:5px 9px; }
+.dck-memory-category .dck-category-body { padding:0; gap:0; }
+.dck-memory-category .dck-memory-row { display:flex; align-items:center; gap:6px; padding:5px 9px; border-top:1px solid var(--k-line); min-width:0; }
+.dck-memory-category .dck-memory-row .dck-grow { min-width:0; }
+.dck-memory-category .dck-memory-row .dck-name { font-size:12px; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dck-memory-category .dck-memory-row .dck-sub { font-size:11px; line-height:1.3; margin:1px 0 0; }
+.dck-memory-category .dck-memory-row.inactive .dck-grow { opacity:.65; }
+.dck-memory-inactive { font-size:10px; font-weight:400; color:var(--k-muted); margin-left:6px; }
+.dck-memory-warning { padding:5px 0; }
