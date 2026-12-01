@@ -105,7 +105,7 @@
   function identifiedRows(list, kind, reserved = new Set()) {
     const rows = (Array.isArray(list) ? list : []).filter(isObj);
     const idOf = row => kind === 'memory'
-      ? (typeof row.id === 'string' && row.id.trim() ? row.id : '')
+      ? (typeof row.id === 'string' && row.id.trim() && row.id.length<=160 && !/[\r\n]/.test(row.id) && !/\{\{|\[DeepSeek Kit\]|\[End of Instructions\]/i.test(row.id) ? row.id : '')
       : (row.id && String(row.id).trim() ? String(row.id) : '');
     const existing = new Set(rows.map(idOf).filter(Boolean));
     const seen = new Set(reserved);
@@ -265,7 +265,7 @@
   const MEMORY_WARN_TOKENS = 16000;
 
   function memoryLine(m) {
-    const ref = m.id ? ' [id: ' + JSON.stringify(xmText(m.id, 160)) + ']' : '';
+    const ref = m.id ? ' [id: ' + JSON.stringify(m.id) + ']' : '';
     return '- ' + xmText(m.value, Number.MAX_SAFE_INTEGER).replace(/\r?\n/g, '\n  ') + ref;
   }
 
@@ -827,11 +827,11 @@
     const hasId=Object.prototype.hasOwnProperty.call(p,'id');
     if(hasId&&(typeof p.id!=='string'||!p.id.trim()||p.id.length>160||/[\r\n]/.test(p.id)))return null;
     const legacy=Object.prototype.hasOwnProperty.call(p,'key');
-    if(legacy&&(typeof p.key!=='string'||!XM_KEY.test(p.key)))return null;
+    if(legacy&&(typeof p.key!=='string'||!XM_KEY.test(p.key)||hasId||Object.prototype.hasOwnProperty.call(p,'title')))return null;
     if(Object.prototype.hasOwnProperty.call(p,'scope')&&!['core','relevant'].includes(p.scope))return null;
     const title=Object.prototype.hasOwnProperty.call(p,'title')?xmText(p.title,100):'';
     if(Object.prototype.hasOwnProperty.call(p,'title')&&(!title||typeof p.title!=='string'||p.title.length>100||/[\r\n]/.test(title)))return null;
-    if(p.action==='delete')return hasId?{action:'delete',id:p.id}:legacy?{action:'delete',key:p.key}:null;
+    if(p.action==='delete'){if(Object.prototype.hasOwnProperty.call(p,'title')||Object.prototype.hasOwnProperty.call(p,'value'))return null;return hasId?{action:'delete',id:p.id}:legacy?{action:'delete',key:p.key}:null;}
     if(typeof p.value!=='string'||p.value.length>600)return null;
     const value=xmText(p.value,600);
     if(!value||(!hasId&&!title&&!legacy))return null;

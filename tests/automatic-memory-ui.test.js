@@ -25,11 +25,10 @@ async function boot(){
 (async()=>{
   let a=await boot();
   try{
-    assert.ok(a.drawer.textContent.includes('Automatic memory'));
+    assert.ok(a.drawer.textContent.includes('Use memory'));
     assert.ok(!a.drawer.textContent.includes('Unlock memory profile'));
-    assert.ok(!a.drawer.querySelector('[aria-label="Automatically save memories"]'));
-    await a.toggle('Automatic memory');
-    assert.equal(disk.dck_settings.automaticMemory,true);
+    assert.ok(a.drawer.querySelector('[aria-label="Automatically save memories"]'));
+    assert.ok(!a.drawer.querySelector('[aria-label="Automatic memory"]'));
     const first=a.reply('{"action":');
     await sleep(50);
     assert.ok(first.box.hasAttribute('data-dck-memory-source'));
@@ -41,7 +40,7 @@ async function boot(){
     [...card.querySelectorAll('button')].find(b=>b.textContent==='Approve').click();await sleep(100);
     assert.equal(disk.dck_memories.length,2);
     assert.equal(disk.dck_memories[1].value,'Likes burgers');
-    assert.ok(a.drawer.textContent.includes('Automatically created'));
+    assert.ok(a.drawer.textContent.includes('Food'));
     assert.ok(card.textContent.includes('Memory saved'));
     [...card.querySelectorAll('button')].find(b=>b.textContent==='Undo').click();await sleep(100);
     assert.equal(disk.dck_memories.length,1);
@@ -69,17 +68,19 @@ async function boot(){
     assert.ok(bad.box.nextElementSibling.textContent.includes('Invalid memory proposal'));
     bad.box.nextElementSibling.querySelector('button').click();
     assert.ok(bad.box.hasAttribute('data-dck-memory-open'));
-    await a.toggle('Automatic memory');
+    await a.toggle('Use memory');
     assert.equal(a.d.querySelectorAll('[data-dck-memory-card]').length,0);
     assert.equal(a.d.querySelectorAll('[data-dck-memory-source]').length,0);
     assert.equal(disk.dck_memories.length,2,'disabling extraction preserves notes');
   }finally{a.w.close();}
   a=await boot();
   try{
-    assert.equal(a.drawer.querySelector('[aria-label="Automatic memory"]').checked,false);
+    assert.equal(a.drawer.querySelector('[aria-label="Use memory"]').checked,false);
     a.ta.value='Write a hello world';await a.btn('Insert now');
+    assert.ok(!a.ta.value.includes('Prefers Python for prototyping'));
+    await a.toggle('Use memory');await a.btn('Insert now');
     assert.ok(a.ta.value.includes('Prefers Python for prototyping'));
-    assert.ok(!a.ta.value.includes('Instructions (Automatic memory):'));
+    assert.ok(a.ta.value.includes('Instructions (Automatic memory):'));
   }finally{a.w.close();}
   console.log('Automatic memory UI passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

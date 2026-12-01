@@ -488,111 +488,58 @@ async function boot(stored, memories) {
     console.log('ok  prompts tab');
   }
 
-  // ---------- 5. Memory tab ----------
+  // ---------- 5. Compact Memory tab ----------
   {
-    const a = await boot({});
+    const a=await boot({});
     a.tab('Memory').click();
-    assert.ok(a.text().includes('Use memory') && a.text().includes('No notes yet') && a.text().includes('Token budget'));
-    const q = (sel) => a.drawer.querySelector(sel);
-    assert.ok(!a.text().includes('Notes are added whenever context is inserted'));
-    a.btn('About Token budget').click();
-    assert.ok(a.text().includes('0 means no limit'));
+    const q=sel=>a.drawer.querySelector(sel);
+    assert.ok(a.text().includes('Use memory')&&a.text().includes('No notes yet'));
+    assert.ok(!a.text().includes('Token budget'));
+    assert.ok(!q('[aria-label="Automatic memory"]'));
+    assert.ok(q('[aria-label="Automatically save memories"]'));
+    a.btn('About Use memory').click();
+    assert.ok(a.text().includes('first message'));
+    a.btn('About Use memory').click();
     a.btn('New category').click();
-    q('input[aria-label="Category name"]').value = 'About me';
+    q('input[aria-label="Category name"]').value='About me';a.btn('Save').click();
+    a.btn('New note').click();a.btn('Save').click();
+    assert.ok(q('.dck-item-overlay'),'empty note rejected');
+    q('input[aria-label="Title"]').value='my city';
+    q('textarea[aria-label="Memory"]').value='Sample City';
+    q('select[aria-label="Category"]').value='About me';
+    assert.ok(!q('[aria-label="When to include"]'));
     a.btn('Save').click();
-    a.btn('New note').click();
-    a.btn('Save').click();
-    assert.strictEqual((a.saved.dck_memories || []).length, 0, 'empty add is rejected');
-    assert.ok(q('.dck-item-overlay'), 'validation keeps the editor open');
-    q('input[aria-label="Key"]').value = 'my city';
-    q('textarea[aria-label="Value"]').value = 'Sample City';
-    q('select[aria-label="Category"]').value = 'About me';
-    assert.ok(Array.from(q('select[aria-label="When to include"]').options).some(o => o.value === 'first'), 'new editor offers First message');
-    q('select[aria-label="When to include"]').value = 'called';
-    a.btn('Save').click();
-    assert.ok(a.saved.dck_memories[0].id, 'new notes get a stable id');
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(a.saved.dck_memories.map(({ id, ...note }) => note))), [{ key: 'my city', value: 'Sample City', importance: 'called', category: 'About me', enabled: true }]);
-    assert.ok(!q('.dck-item-overlay'), 'saving closes the note editor');
-    assert.ok(a.text().includes('my city') && a.text().includes('About me') && a.text().includes('Included when mentioned'));
-    assert.ok(a.text().includes('Not mentioned'), 'status idle: ' + a.text());
-    // live status follows the message box
-    const ta = a.w.document.querySelector('textarea');
-    Object.getOwnPropertyDescriptor(a.w.HTMLTextAreaElement.prototype, 'value').set.call(ta, 'what is the weather in my city');
-    ta.dispatchEvent(new a.w.Event('input', { bubbles: true }));
-    await sleep(80);
-    assert.ok(a.text().includes('In next message'), 'status included: ' + a.text());
-    // per-note switch
-    q('[aria-label="Enable my city"]').click();
-    assert.strictEqual(a.saved.dck_memories[0].enabled, false);
-    q('[aria-label="Enable my city"]').click();
-    // edit in place
+    assert.ok(a.saved.dck_memories[0].id);
+    assert.strictEqual(a.saved.dck_memories[0].importance,'first');
+    assert.strictEqual(a.saved.dck_memories[0].category,'About me');
+    assert.ok(q('.dck-memory-row'));
+    assert.ok(!q('[aria-label="Enable my city"]'));
+    const search=q('[aria-label="Search memories"]');
+    search.value='no matching text';search.dispatchEvent(new a.w.Event('input',{bubbles:true}));
+    assert.ok(a.text().includes('No matching memories.'));
+    search.value='Sample City';search.dispatchEvent(new a.w.Event('input',{bubbles:true}));
+    assert.ok(a.btn('Edit my city'));
     a.btn('Edit my city').click();
-    q('input[aria-label=Key]').value = 'home city';
-    q('textarea[aria-label=Value]').value = 'Example City';
-    q('select[aria-label="When to include"]').value = 'always';
+    q('input[aria-label="Title"]').value='home city';
+    q('textarea[aria-label="Memory"]').value='Example City';
     a.btn('Save').click();
-    const m0 = a.saved.dck_memories[0];
-    assert.ok(m0.key === 'home city' && m0.value === 'Example City' && m0.importance === 'always' && m0.category === 'About me', JSON.stringify(m0));
-    // first-message option: offered when adding and editing, saved, labelled, and due in a fresh chat
-    a.btn('Edit home city').click();
-    assert.ok(Array.from(q('select[aria-label="When to include"]').options).some((o) => o.value === 'first'), 'editor offers First message');
-    q('select[aria-label="When to include"]').value = 'first';
-    a.btn('Save').click();
-    assert.strictEqual(a.saved.dck_memories[0].importance, 'first');
-    assert.ok(a.text().includes('Included with the first message'), 'row label: ' + a.text());
-    assert.ok(a.text().includes('In next message'), 'a first note is due in a new chat: ' + a.text());
-    a.btn('Edit home city').click();
-    q('select[aria-label="When to include"]').value = 'always';
-    a.btn('Save').click();
-    assert.strictEqual(a.saved.dck_memories[0].importance, 'always');
-    // budget
-    const bud = q('input[aria-label="Memory token budget"]');
-    bud.value = '300'; bud.dispatchEvent(new a.w.Event('change', { bubbles: true }));
-    assert.strictEqual(a.saved.dck_settings.memoryBudget, 300);
-    a.toggle('Use memory');
-    assert.strictEqual(a.saved.dck_settings.memoryEnabled, false);
-    a.toggle('Use memory');
-    a.btn('Edit home city').click();
-    a.btn('Delete').click();
-    assert.strictEqual(JSON.stringify(a.saved.dck_memories), '[]');
-    console.log('ok  memory tab');
+    assert.strictEqual(a.saved.dck_memories[0].key,'home city');
+    q('[aria-label="Search memories"]').value='';
+    q('[aria-label="Search memories"]').dispatchEvent(new a.w.Event('input',{bubbles:true}));
+    a.toggle('Use memory');assert.strictEqual(a.saved.dck_settings.memoryEnabled,false);
+    assert.ok(!q('[aria-label="Automatically save memories"]'));
+    a.toggle('Use memory');a.btn('Edit home city').click();a.btn('Delete').click();
+    assert.strictEqual(JSON.stringify(a.saved.dck_memories),'[]');
   }
-
-  // ---------- 5b. Memory tab: eligible is not the same as in the next message ----------
   {
-    // every built-in prompt off and no custom prompt: nothing is scheduled for the first message of a chat
-    const a = await boot({ defaultEnabled: false, visualsPrompt: false, askPrompt: false }, [
-      { key: 'my name', value: 'Ana', importance: 'always' },
-      { key: 'intro', value: 'Reply in Spanish', importance: 'first', enabled: false },
-    ]);
+    const a=await boot({},[{id:'a',key:'intro',value:'Keep inactive',importance:'always',enabled:false}]);
     a.tab('Memory').click();
-    const q = (sel) => a.drawer.querySelector(sel);
-    const badge = (i) => q('.dck-status[data-mi="' + i + '"]').textContent;
-    const line = () => q('#dck-membudget').textContent;
-    assert.strictEqual(badge(0), 'Eligible, nothing due', 'always note with nothing due: ' + badge(0));
-    assert.strictEqual(badge(1), 'Off');
-    assert.ok(/^No memory goes into the next message \(nothing is due\)\. ~\d+ tokens are eligible$/.test(line()), line());
-    assert.ok(!a.text().includes('In next message'), 'nothing is in the next message');
-    // the same note shows as in the next message once a first-message note is switched on: the first message is now due
-    q('[aria-label="Enable intro"]').click();
-    await sleep(80);
-    assert.strictEqual(badge(0), 'In next message', 'badge: ' + badge(0));
-    assert.strictEqual(badge(1), 'In next message');
-    assert.ok(/^~\d+ tokens in the next message$/.test(line()), line());
-    // a token budget is shown against the scheduled amount
-    const bud = q('input[aria-label="Memory token budget"]');
-    bud.value = '300'; bud.dispatchEvent(new a.w.Event('change', { bubbles: true }));
-    assert.ok(/^~\d+ of 300 tokens in the next message$/.test(line()), line());
-    // switching the first-message note off again takes the first message out of the schedule
-    q('[aria-label="Enable intro"]').click();
-    await sleep(80);
-    assert.strictEqual(badge(0), 'Eligible, nothing due');
-    assert.ok(/^No memory goes into the next message \(nothing is due\)\. ~\d+ of 300 tokens are eligible$/.test(line()), line());
-    // the Kit switched off: nothing can go out, so the notes read as paused
-    a.toggle('Enable DeepSeek Kit');
-    await sleep(80);
-    assert.strictEqual(badge(0), 'Paused', 'Kit off: ' + badge(0));
-    console.log('ok  memory tab: eligible vs in next message');
+    assert.ok(a.drawer.querySelector('.dck-memory-row.inactive'));
+    a.btn('Edit intro').click();a.btn('Save').click();
+    assert.strictEqual(a.saved.dck_memories[0].enabled,false);
+    a.btn('Edit intro').click();a.btn('Restore').click();
+    assert.strictEqual(a.saved.dck_memories[0].enabled,true);
+    assert.strictEqual(a.saved.dck_memories[0].importance,'first');
   }
 
   // ---------- 6. Snippets tab + slash picker ----------

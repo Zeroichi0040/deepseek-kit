@@ -17,8 +17,8 @@ const mem = [
   { key: 'my name', value: 'Ana', importance: 'always' },
   { key: 'favorite editor', value: 'vim', importance: 'called' },
 ];
-assert.deepStrictEqual(c.selectMemories(mem, 'which editor').map((m) => m.key), ['my name', 'favorite editor']);
-assert.deepStrictEqual(c.selectMemories(mem, 'hello').map((m) => m.key), ['my name']);
+assert.deepStrictEqual(c.selectMemories(mem, 'which editor', 0, {sentCount:0}).map((m) => m.key), ['my name', 'favorite editor']);
+assert.deepStrictEqual(c.selectMemories(mem, 'hello', 0, {sentCount:0}).map((m) => m.key), ['my name','favorite editor']);
 
 // ---- settings migration (old single prompt / multi-prompt switch)
 let m = c.migrateSettings({ systemPrompt: 'Be brief', mode: 'every', everyN: 4 });
@@ -61,8 +61,8 @@ assert.ok(!p.includes('Rule A') && p.includes('Rule B') && p.includes('(Tone)'))
 assert.ok(c.buildPrefix(list, [], 'x', 1, true).includes('Rule A'), 'force ignores schedules');
 assert.ok(!c.buildPrefix(list, [], 'x', 1, true).includes('Rule C'), 'disabled stays out even when forced');
 assert.ok(!c.shouldInject({ ...base, prompts: [{ id: '1', name: 'A', text: 't', enabled: true, schedule: 'first' }] }, 2));
-assert.ok(!c.shouldInject({ ...base, prompts: [{ id: '1', name: 'A', text: '', enabled: true, schedule: 'always' }] }, 0), 'empty text never injects');
-assert.ok(!c.shouldInject(base, 0));
+assert.ok(!c.shouldInject({ ...base, memoryEnabled:false, prompts: [{ id: '1', name: 'A', text: '', enabled: true, schedule: 'always' }] }, 0), 'empty text never injects');
+assert.ok(c.shouldInject(base, 0));
 assert.ok(!c.shouldInject({ ...list, enabled: false }, 0));
 assert.strictEqual(c.buildPrefix({ ...base, memoryEnabled: false }, mem, 'x', 0), '');
 
@@ -87,13 +87,13 @@ assert.strictEqual(c.estimateTokens('abcde'), 2);
 const sumSettings = { enabled: true, memoryEnabled: true, visualsPrompt: false, askPrompt: false, prompts: [{ id: '2', name: 'Concise tone', text: 'Be brief', enabled: true, schedule: 'first' }] };
 let sum = c.summarize(sumSettings, mem, 'which editor', 0);
 assert.strictEqual(sum.state, 'ready');
-assert.deepStrictEqual(sum.names, ['Default', 'Concise tone']);
+assert.deepStrictEqual(sum.names, ['Default', 'Automatic memory', 'Concise tone']);
 assert.strictEqual(sum.memories, 2);
 assert.ok(sum.tokens > 0);
-assert.strictEqual(c.describeSummary(sum), 'Next message includes Default, Concise tone + 2 memories');
+assert.strictEqual(c.describeSummary(sum), 'Next message includes Default, Automatic memory, Concise tone + 2 memories');
 sum = c.summarize(sumSettings, mem, 'hello', 0);
-assert.strictEqual(sum.memories, 1);
-assert.strictEqual(c.describeSummary(sum), 'Next message includes Default, Concise tone + 1 memory');
+assert.strictEqual(sum.memories, 2);
+assert.strictEqual(c.describeSummary(sum), 'Next message includes Default, Automatic memory, Concise tone + 2 memories');
 sum = c.summarize({ ...sumSettings, memoryEnabled: false }, mem, 'hello', 0);
 assert.strictEqual(c.describeSummary(sum), 'Next message includes Default, Concise tone');
 sum = c.summarize(sumSettings, mem, 'hello', 1);
@@ -186,150 +186,42 @@ assert.deepStrictEqual(c.addCounts(null, undefined), {});
 assert.deepStrictEqual(c.addCounts([1, 2], 'x'), {}, 'arrays and strings are not count maps');
 assert.deepStrictEqual(c.addCounts({ '/a': 0 }, null), { '/a': 0 }, 'a stored 0 stays');
 
-// ---- memory: plan, budget, status
+// ---- Memory: first message only; migration keeps inactive notes.
 const notes = [
-  { key: 'my name', value: 'Ana', importance: 'always', category: 'Personal' },
-  { key: 'favorite editor', value: 'vim', importance: 'called', category: 'work' },
-  { key: 'long note', value: 'x'.repeat(400), importance: 'always' },
-  { key: 'dog', value: 'Rex', importance: 'called', enabled: false },
-  { key: 'timezone', value: 'Etc/UTC', importance: 'always', category: 'Personal' },
+  { key:'my name',value:'Ana',importance:'always',category:'Personal' },
+  { key:'favorite editor',value:'vim',importance:'called',category:'work' },
+  { key:'long note',value:'x'.repeat(400),importance:'always' },
+  { key:'dog',value:'Rex',importance:'called',enabled:false },
+  { key:'timezone',value:'Etc/UTC',importance:'always',category:'Personal' },
 ];
-let plan = c.memoryPlan(notes, 'which editor', 0);
-assert.deepStrictEqual(plan.status, ['included', 'included', 'included', 'off', 'included'], 'no budget: everything due is included');
-assert.deepStrictEqual(c.memoryPlan(notes, 'hello', 0).status, ['included', 'idle', 'included', 'off', 'included'], 'called note not mentioned -> idle');
-assert.deepStrictEqual(c.memoryPlan(notes, 'my dog', 0).status[3], 'off', 'a switched-off note stays off even when mentioned');
-// a budget skips what does not fit, in priority order (always first), and smaller later notes can still fit
-plan = c.memoryPlan(notes, 'which editor', 40);
-assert.deepStrictEqual(plan.status, ['included', 'included', 'budget', 'off', 'included'], JSON.stringify(plan));
-assert.ok(plan.tokens > 0 && plan.tokens <= 40);
-assert.deepStrictEqual(c.memoryPlan(notes, 'which editor', 1).status, ['budget', 'budget', 'budget', 'off', 'budget'], 'tiny budget includes nothing');
-assert.strictEqual(c.memoryPlan(notes, 'x', 1).tokens, 0);
-// "always" notes win over "when mentioned" when the budget only fits one
-const two = [{ key: 'mentioned note', value: 'v', importance: 'called' }, { key: 'always note', value: 'v', importance: 'always' }];
-const oneFit = c.memoryPlan(two, 'mentioned note', 13);
-assert.deepStrictEqual(oneFit.status, ['budget', 'included'], JSON.stringify(oneFit));
-// selectMemories keeps list order and respects the budget
-assert.deepStrictEqual(c.selectMemories(notes, 'which editor', 40).map((m) => m.key), ['my name', 'favorite editor', 'timezone']);
-assert.deepStrictEqual(c.selectMemories(notes, 'hello').map((m) => m.key), ['my name', 'long note', 'timezone']);
-// statuses for the Memory tab
-assert.deepStrictEqual(c.memoryStatuses({ memoryEnabled: true, memoryBudget: 0 }, notes, 'hello'), ['included', 'idle', 'included', 'off', 'included']);
-assert.deepStrictEqual(c.memoryStatuses({ memoryEnabled: false, memoryBudget: 0 }, notes, 'hello'), ['paused', 'paused', 'paused', 'off', 'paused']);
-assert.strictEqual(c.memoryTokens({ memoryEnabled: false }, notes, 'x'), 0);
-assert.ok(c.memoryTokens({ memoryEnabled: true, memoryBudget: 0 }, notes, 'x') > 100);
-// prefix and summary honour the budget
-const budgetSettings = { enabled: true, memoryEnabled: true, memoryBudget: 40, defaultEnabled: false, visualsPrompt: false, askPrompt: false, prompts: [{ id: 'a', name: 'A', text: 't', enabled: true, schedule: 'always' }] };
-p = c.buildPrefix(budgetSettings, notes, 'which editor', 0);
-assert.ok(p.includes('my name: Ana') && p.includes('favorite editor: vim') && !p.includes('xxxx') && !p.includes('dog'));
-sum = c.summarize(budgetSettings, notes, 'which editor', 0);
-assert.strictEqual(sum.memories, 3);
-assert.strictEqual(sum.skipped, 1);
-assert.strictEqual(c.describeSummary(sum), 'Next message includes A + 3 memories (1 over budget)');
-assert.strictEqual(c.summarize({ ...budgetSettings, memoryBudget: 0 }, notes, 'which editor', 0).skipped, 0);
-// "first message" notes: only with the first message of a chat (or when forced), ahead of "when mentioned" ones
-const firstNotes = [
-  { key: 'mentioned note', value: 'v', importance: 'called' },
-  { key: 'intro note', value: 'v', importance: 'first' },
-  { key: 'off note', value: 'v', importance: 'first', enabled: false },
-];
-assert.deepStrictEqual(c.memoryPlan(firstNotes, 'mentioned note', 0, { sentCount: 0 }).status, ['included', 'included', 'off'], 'due on the first message');
-assert.deepStrictEqual(c.memoryPlan(firstNotes, 'mentioned note', 0, { sentCount: 1 }).status, ['included', 'later', 'off'], 'not due after the first message');
-assert.deepStrictEqual(c.memoryPlan(firstNotes, 'hello', 0, { sentCount: 3, force: true }).status, ['idle', 'included', 'off'], 'forced (Insert now) ignores the schedule');
-assert.deepStrictEqual(c.memoryPlan(firstNotes, 'hello', 0).status, ['idle', 'later', 'off'], 'without a chat position a first note is not due');
-assert.deepStrictEqual(c.selectMemories(firstNotes, 'hello', 0, { sentCount: 0 }).map((m) => m.key), ['intro note']);
-assert.deepStrictEqual(c.selectMemories(firstNotes, 'hello', 0, { sentCount: 2 }).map((m) => m.key), []);
-assert.deepStrictEqual(c.memoryPlan(firstNotes, 'mentioned note', 13, { sentCount: 0 }).status, ['budget', 'included', 'off'], 'first beats mentioned');
-{
-  // Budget priority has three tiers: due first-message notes, then always notes, then mentioned ones. List order is kept
-  // inside each tier, and the notes that fit still go out in list order.
-  const hdr = c.estimateTokens('Things to remember about me:\n');
-  const cost = (k) => c.estimateTokens(c.memoryLine({ key: k, value: 'v' }) + '\n');
-  const tiers = [
-    { key: 'a1', value: 'v', importance: 'always' },
-    { key: 'f1', value: 'v', importance: 'first' },
-    { key: 'f2', value: 'v', importance: 'first' },
-    { key: 'a2', value: 'v', importance: 'always' },
-    { key: 'm1', value: 'v', importance: 'called' },
-  ];
-  const at0 = { sentCount: 0 };
-  const status = (budget, opts) => c.memoryPlan(tiers, 'm1', budget, opts).status;
-  assert.deepStrictEqual(status(hdr + cost('f1') + cost('f2'), at0), ['budget', 'included', 'included', 'budget', 'budget'], 'room for the two first-message notes only');
-  assert.deepStrictEqual(status(hdr + cost('f1'), at0), ['budget', 'included', 'budget', 'budget', 'budget'], 'room for one: the first first-message note in list order');
-  assert.deepStrictEqual(status(hdr + cost('f1') + cost('f2') + cost('a1'), at0), ['included', 'included', 'included', 'budget', 'budget'], 'then always notes, earliest first');
-  assert.deepStrictEqual(status(hdr + cost('f1') + cost('f2') + cost('a1') + cost('a2'), at0), ['included', 'included', 'included', 'included', 'budget'], 'mentioned notes come last');
-  assert.deepStrictEqual(status(0, at0), ['included', 'included', 'included', 'included', 'included'], 'no budget: everything');
-  assert.deepStrictEqual(c.selectMemories(tiers, 'm1', hdr + cost('f1') + cost('f2') + cost('a1'), at0).map((m) => m.key), ['a1', 'f1', 'f2'], 'what fits is sent in list order');
-  // after the first message the first-message notes are out of the competition and the always notes lead
-  assert.deepStrictEqual(status(hdr + cost('a1'), { sentCount: 1 }), ['included', 'later', 'later', 'budget', 'budget']);
-  assert.deepStrictEqual(status(hdr + cost('a1') + cost('a2'), { sentCount: 1 }), ['included', 'later', 'later', 'included', 'budget']);
-  // a first-message note later in the list beats an always note earlier in it
-  const two = [{ key: 'a1', value: 'v', importance: 'always' }, { key: 'f1', value: 'v', importance: 'first' }];
-  assert.deepStrictEqual(c.memoryPlan(two, 'x', hdr + cost('f1'), at0).status, ['budget', 'included']);
-  // Insert now (force) makes every first-message note due, and they keep the top priority
-  assert.deepStrictEqual(c.memoryPlan(two, 'x', hdr + cost('f1'), { sentCount: 5, force: true }).status, ['budget', 'included']);
-  // the same order shows in the text that is sent
-  const tierSettings = { enabled: true, memoryEnabled: true, memoryBudget: hdr + cost('f1') + cost('f2') + cost('a1'), defaultEnabled: false, visualsPrompt: false, askPrompt: false, prompts: [] };
-  p = c.buildPrefix(tierSettings, tiers, 'm1', 0);
-  assert.ok(p.indexOf('- a1: v') < p.indexOf('- f1: v') && p.indexOf('- f1: v') < p.indexOf('- f2: v') && !p.includes('a2') && !p.includes('m1'), p);
-}
-{
-  // with no prompt due, a first-message note still makes the first message of a chat go out with context
-  const noPrompts = { enabled: true, memoryEnabled: true, memoryBudget: 0, defaultEnabled: false, visualsPrompt: false, askPrompt: false, prompts: [] };
-  assert.ok(c.shouldInject(noPrompts, 0, firstNotes), 'a first-message note makes the first message due');
-  assert.ok(!c.shouldInject(noPrompts, 1, firstNotes), 'but not later messages');
-  assert.ok(!c.shouldInject(noPrompts, 0), 'without the notes list nothing is known to be waiting');
-  assert.ok(!c.shouldInject(noPrompts, 0, [{ key: 'k', value: 'v', importance: 'always' }]), 'an always note alone does not trigger an insert');
-  assert.ok(!c.shouldInject(noPrompts, 0, [{ key: 'k', value: '', importance: 'first' }]), 'an empty note does not');
-  assert.ok(!c.shouldInject(noPrompts, 0, [{ key: 'k', value: 'v', importance: 'first', enabled: false }]), 'a switched-off note does not');
-  assert.ok(!c.shouldInject({ ...noPrompts, memoryEnabled: false }, 0, firstNotes), 'memory off: nothing waits');
-  assert.ok(!c.shouldInject({ ...noPrompts, enabled: false }, 0, firstNotes), 'Kit off: nothing waits');
-  p = c.buildPrefix(noPrompts, firstNotes, 'hello', 0);
-  assert.ok(p.includes('intro note: v') && !p.includes('mentioned note') && !p.includes('off note'), p);
-  assert.strictEqual(c.buildPrefix(noPrompts, firstNotes, 'hello', 1), '', 'nothing on later messages');
-  assert.ok(c.buildPrefix(noPrompts, firstNotes, 'hello', 4, true).includes('intro note: v'), 'Insert now includes it');
-  sum = c.summarize(noPrompts, firstNotes, 'hello', 0);
-  assert.strictEqual(sum.state, 'ready'); assert.strictEqual(sum.memories, 1);
-  assert.strictEqual(c.describeSummary(sum), 'Next message includes 1 memory');
-  assert.strictEqual(c.summarize(noPrompts, firstNotes, 'hello', 1).state, 'idle');
-
-  // Memory tab: eligible is not the same as sent. A note that would go out with an insertion shows 'included' only while
-  // one is scheduled for the next message; otherwise it is 'eligible' and carries no tokens.
-  let u = c.memoryUsage(noPrompts, firstNotes, 'hello', { sentCount: 0 });
-  assert.deepStrictEqual(u.status, ['idle', 'included', 'off']);
-  assert.strictEqual(u.scheduled, true);
-  assert.ok(u.tokens > 0 && u.tokens === u.eligibleTokens, 'first message: what is eligible is what is sent');
-  u = c.memoryUsage(noPrompts, firstNotes, 'mentioned note', { sentCount: 1 });
-  assert.deepStrictEqual(u.status, ['eligible', 'later', 'off'], 'no prompt and no first note due: mentioned note only eligible');
-  assert.strictEqual(u.scheduled, false);
-  assert.strictEqual(u.tokens, 0, 'nothing is sent');
-  assert.ok(u.eligibleTokens > 0, 'but the eligible notes are counted separately');
-  assert.strictEqual(c.memoryTokens(noPrompts, firstNotes, 'mentioned note', { sentCount: 1 }), 0);
-  assert.deepStrictEqual(c.memoryStatuses(noPrompts, firstNotes, 'mentioned note', { sentCount: 1 }), ['eligible', 'later', 'off']);
-  // the same message with a prompt due is scheduled, so the note really goes out
-  const withPrompt = { ...noPrompts, prompts: [{ id: 'p', name: 'P', text: 't', enabled: true, schedule: 'always' }] };
-  u = c.memoryUsage(withPrompt, firstNotes, 'mentioned note', { sentCount: 1 });
-  assert.deepStrictEqual(u.status, ['included', 'later', 'off']);
-  assert.ok(u.scheduled && u.tokens > 0 && u.tokens === u.eligibleTokens);
-  assert.ok(c.buildPrefix(withPrompt, firstNotes, 'mentioned note', 1).includes('mentioned note: v'), 'and the prefix agrees with the badge');
-  assert.ok(!c.shouldInject(noPrompts, 1, firstNotes), 'while with nothing due the Enter handler adds nothing, as the badge says');
-  assert.ok(c.shouldInject(withPrompt, 1, firstNotes), 'and with a prompt due it does');
-  // a prompt on every N messages: scheduled only on its messages
-  const every = { ...noPrompts, prompts: [{ id: 'e', name: 'E', text: 't', enabled: true, schedule: 'every', everyN: 3 }] };
-  assert.deepStrictEqual(c.memoryStatuses(every, firstNotes, 'mentioned note', { sentCount: 2 }), ['eligible', 'later', 'off']);
-  assert.deepStrictEqual(c.memoryStatuses(every, firstNotes, 'mentioned note', { sentCount: 3 }), ['included', 'later', 'off']);
-  // Insert now is always scheduled and includes the first-message notes
-  u = c.memoryUsage(noPrompts, firstNotes, 'hello', { sentCount: 4, force: true });
-  assert.deepStrictEqual(u.status, ['idle', 'included', 'off']);
-  assert.ok(u.scheduled && u.tokens > 0);
-  // without a chat position the schedule is not consulted (the old behaviour)
-  assert.deepStrictEqual(c.memoryStatuses({ memoryEnabled: true, memoryBudget: 0 }, notes, 'hello'), ['included', 'idle', 'included', 'off', 'included']);
-  // memory or the Kit switched off: everything shows paused and nothing is counted
-  u = c.memoryUsage({ ...noPrompts, memoryEnabled: false }, firstNotes, 'hello', { sentCount: 0 });
-  assert.deepStrictEqual(u.status, ['paused', 'paused', 'off']); assert.strictEqual(u.tokens, 0); assert.strictEqual(u.eligibleTokens, 0);
-  u = c.memoryUsage({ ...noPrompts, enabled: false }, firstNotes, 'hello', { sentCount: 0 });
-  assert.deepStrictEqual(u.status, ['paused', 'paused', 'off']); assert.strictEqual(u.tokens, 0);
-  // a budget still marks what does not fit, scheduled or not
-  assert.deepStrictEqual(c.memoryStatuses({ ...noPrompts, memoryBudget: 1 }, firstNotes, 'mentioned note', { sentCount: 1 }), ['budget', 'later', 'off']);
-}
+const active=c.cleanMemories(notes);
+assert.ok(active.every(n=>n.importance==='first'));
+assert.strictEqual(active[3].enabled,false);
+assert.deepStrictEqual(c.memoryPlan(active,'unrelated',1,{sentCount:0}).status,['included','included','included','off','included']);
+assert.deepStrictEqual(c.memoryPlan(active,'dog',0,{sentCount:1}).status,['later','later','later','off','later']);
+assert.deepStrictEqual(c.memoryPlan(active,'anything',0,{sentCount:8,force:true}).status,['included','included','included','off','included']);
+assert.deepStrictEqual(c.selectMemories(active,'unrelated',0,{sentCount:0}).map(n=>n.key),['my name','favorite editor','long note','timezone']);
+assert.deepStrictEqual(c.selectMemories(active,'editor',0,{sentCount:1}),[]);
+assert.ok(c.memoryTokens({memoryEnabled:true,enabled:true},active,'',{sentCount:0})>100);
+assert.strictEqual(c.memoryTokens({memoryEnabled:false,enabled:true},active,'',{sentCount:0}),0);
+const noPrompts={enabled:true,memoryEnabled:true,defaultEnabled:false,visualsPrompt:false,askPrompt:false,prompts:[]};
+assert.ok(c.shouldInject(noPrompts,0,[]),'memory instructions are due even without saved notes');
+assert.ok(!c.shouldInject(noPrompts,1,active));
+assert.ok(!c.shouldInject({...noPrompts,memoryEnabled:false},0,active));
+assert.ok(!c.shouldInject({...noPrompts,enabled:false},0,active));
+p=c.buildPrefix(noPrompts,active,'unrelated',0);
+assert.ok(p.includes('Memories:\n- Ana [id:')&&p.includes('- vim [id:')&&p.includes('x'.repeat(400))&&!p.includes('Rex'));
+assert.ok(p.includes('Instructions (Automatic memory):'));
+assert.strictEqual(c.buildPrefix(noPrompts,active,'editor',1),'');
+assert.ok(c.buildPrefix(noPrompts,active,'anything',9,true).includes('Memories:'));
+const withPrompt={...noPrompts,prompts:[{id:'p',name:'P',text:'t',enabled:true,schedule:'always'}]};
+assert.ok(c.buildPrefix(withPrompt,active,'editor',1).includes('Instructions (P):'));
+assert.ok(!c.buildPrefix(withPrompt,active,'editor',1).includes('Memories:'));
+assert.strictEqual(c.summarize(noPrompts,active,'',0).memories,4);
+assert.strictEqual(c.summarize(noPrompts,active,'',1).state,'idle');
+assert.strictEqual(c.migrateSettings({memoryBudget:1,automaticMemory:false}).memoryBudget,undefined);
+assert.strictEqual(c.migrateSettings({automaticMemory:false}).automaticMemory,undefined);
+assert.ok(c.buildPrefix(noPrompts,active,'',0).includes('x'.repeat(400)),'old budget no longer silently omits notes');
 // categories
 const groups = c.groupMemories(notes);
 assert.deepStrictEqual(groups.map((g) => g.category), ['General', 'Personal', 'work']);
@@ -340,7 +232,7 @@ assert.strictEqual(c.cleanCategory('personal', notes), 'Personal', 'reuses exist
 assert.strictEqual(c.cleanCategory('  New   Cat ', notes), 'New Cat');
 assert.strictEqual(c.cleanCategory('general', notes), '', 'General means no category');
 assert.strictEqual(c.cleanCategory('', notes), '');
-assert.ok(c.migrateSettings({}).memoryBudget === 0 && c.migrateSettings({}).codeTools === true && c.migrateSettings({}).lineNumbers === true);
+assert.ok(c.migrateSettings({}).codeTools === true && c.migrateSettings({}).lineNumbers === true);
 
 // ---- code blocks: language detection
 assert.strictEqual(c.normalizeLang('JS'), 'javascript');
@@ -486,20 +378,9 @@ console.log('all logic tests passed');
 
 // ---- short keys, CJK keys, cleaning of stored lists
 {
-  const mem = (key) => [{ key, value: 'v', importance: 'called', enabled: true }];
-  const sel = (key, text) => c.selectMemories(mem(key), text).length === 1;
-  assert.ok(sel('AI', 'tell me about AI safety'), 'two-letter key');
-  assert.ok(sel('Go', 'I write Go every day'));
-  assert.ok(sel('C#', 'how do I do this in C#?'));
-  assert.ok(sel('UI', 'the ui looks off'));
-  assert.ok(!sel('AI', 'he said it was fine'), 'not inside other words');
-  assert.ok(!sel('Go', 'that is good'), 'Go is not good');
-  assert.ok(sel('\u4f60\u597d', '\u6211\u60f3\u8bf4\u4f60\u597d\u4e16\u754c'), 'CJK key as written');
-  assert.ok(!sel('\u4f60\u597d', '\u6211\u60f3\u8bf4\u518d\u89c1'));
-  assert.ok(sel('dog food', 'my dog is hungry'), 'long keys still match by word');
-  assert.ok(!sel('my dog', 'my cat'), 'two-letter words inside long keys do not count');
-  assert.ok(!sel('', 'anything'));
-  console.log('ok  short and CJK memory keys');
+  assert.ok(c.keyMatches('AI','ai model',c.tokens('ai model')));
+  assert.ok(c.keyMatches('日本語','日本語を勉強',c.tokens('日本語を勉強')));
+  console.log('ok  legacy key matching helper');
   const s = c.migrateSettings({ prompts: [null, 5, 'x', { name: 7, schedule: 'bogus', everyN: 'z' }, { id: 'k', text: 'T', enabled: false }], snippets: [null, [], { name: 'a' }] });
   assert.strictEqual(s.prompts.length, 2);
   assert.strictEqual(s.prompts[0].schedule, 'first'); assert.strictEqual(s.prompts[0].name, '7'); assert.strictEqual(s.prompts[0].everyN, 5);
@@ -509,8 +390,8 @@ console.log('all logic tests passed');
   assert.strictEqual(c.migrateSettings('junk').prompts.length, 0, 'a non-object is ignored');
   const m = c.cleanMemories([null, 'x', { key: 5, value: null, importance: 'weird', enabled: 0 }, { key: 'a', value: 'b', importance: 'always' }]);
   assert.strictEqual(m.length, 2);
-  assert.strictEqual(m[0].key, '5'); assert.strictEqual(m[0].value, ''); assert.strictEqual(m[0].importance, 'called'); assert.strictEqual(m[0].enabled, true);
-  assert.strictEqual(m[1].importance, 'always');
+  assert.strictEqual(m[0].key, '5'); assert.strictEqual(m[0].value, ''); assert.strictEqual(m[0].importance, 'first'); assert.strictEqual(m[0].enabled, true);
+  assert.strictEqual(m[1].importance, 'first');
   assert.strictEqual(c.cleanMemories([{ key: 'a', value: 'b', importance: 'first' }])[0].importance, 'first', 'first-message notes survive cleaning');
   assert.deepStrictEqual(c.cleanMemories('nope'), []);
   assert.ok(!('polluted' in {}), 'no prototype pollution');

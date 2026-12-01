@@ -1541,16 +1541,6 @@
 
 
   // ---------- Memory tab ----------
-  const STATUS_INFO = {
-    included: { label: 'In next message', cls: 'on' },
-    eligible: { label: 'Eligible, nothing due', cls: '' },
-    idle: { label: 'Not mentioned', cls: '' },
-    later: { label: 'First message only', cls: '' },
-    budget: { label: 'Over budget', cls: 'warn' },
-    off: { label: 'Off', cls: '' },
-    paused: { label: 'Paused', cls: '' },
-  };
-
   function memoryRow(m) {
     const title=XM.memoryTitle(m);
     return h('div',{class:'dck-memory-row'+(m.enabled===false?' inactive':'')},
