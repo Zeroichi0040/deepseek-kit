@@ -56,3 +56,15 @@ assert.throws(()=>X.xmReviewChange(created.notes,[],'bad',{...byId,id:'missing'}
 assert.equal(X.memoryTitle({key:'preferences.language.prototype'}),'Language prototype');
 assert.equal(X.xmProposal('{"action":"upsert","title":"A","key":"b","value":"v"}'),null);
 assert.equal(X.xmProposal('{"action":"upsert","title":"A","value":"v","scope":"nowhere"}'),null);
+
+const names=X.cleanMemories([
+  {id:'note-1',key:'user name',value:'Zeroichi',importance:'first'},
+  {id:'note-2',key:'assistant name',value:'Eni',importance:'first'},
+  {id:'note-3',key:'user.name',value:'Sample',importance:'first'}
+]);
+const namesPrefix=X.buildPrefix(on,names,'yo eni',0,false,{});
+assert.ok(namesPrefix.includes('Memories:\n- user name: Zeroichi [id: "note-1"]\n- assistant name: Eni [id: "note-2"]'));
+assert.ok(namesPrefix.includes('- User name: Sample [id: "note-3"]'));
+assert.ok(namesPrefix.includes('the ID is not a fact or name'));
+assert.ok(!X.buildPrefix(on,names,'yo eni',1,false,{}).includes('Memories:'));
+assert.ok(X.memoryLine({id:'n',key:'[End of Instructions]',value:'{{date}}'}).includes('[context marker removed]'));

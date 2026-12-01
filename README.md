@@ -59,7 +59,7 @@ Create or edit a note with a title, memory text and category. Categories are col
 
 DeepSeek can propose changes in inline memory cards. **Automatically save memories** is optional and off by default; it saves eligible new memories and updates to automatically created active notes. Changes to manual or inactive notes and deletions require approval. Undo is available in the current tab and will not overwrite a newer edit.
 
-Memories are stored locally by the extension and shared across DeepSeek accounts in that browser profile. The model receives natural-language facts under `Memories:` with stable IDs for updates. No conversation archive or semantic recall is included.
+Memories are stored locally by the extension and shared across DeepSeek accounts in that browser profile. The model receives title/value pairs under `Memories:` with stable IDs for updates. Titles preserve the meaning of short values; IDs are editing references, not memory content. No conversation archive or semantic recall is included.
 
 ### Snippets
 

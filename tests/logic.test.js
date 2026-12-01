@@ -210,7 +210,7 @@ assert.ok(!c.shouldInject(noPrompts,1,active));
 assert.ok(!c.shouldInject({...noPrompts,memoryEnabled:false},0,active));
 assert.ok(!c.shouldInject({...noPrompts,enabled:false},0,active));
 p=c.buildPrefix(noPrompts,active,'unrelated',0);
-assert.ok(p.includes('Memories:\n- Ana [id:')&&p.includes('- vim [id:')&&p.includes('x'.repeat(400))&&!p.includes('Rex'));
+assert.ok(p.includes('Memories:\n- my name: Ana [id:')&&p.includes('- favorite editor: vim [id:')&&p.includes('x'.repeat(400))&&!p.includes('Rex'));
 assert.ok(p.includes('Instructions (Automatic memory):'));
 assert.strictEqual(c.buildPrefix(noPrompts,active,'editor',1),'');
 assert.ok(c.buildPrefix(noPrompts,active,'anything',9,true).includes('Memories:'));

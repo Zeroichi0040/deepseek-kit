@@ -1171,7 +1171,7 @@ async function firstMessageMemory() {
   };
   const withNotes = (t, label) => {
     assert.ok(t.startsWith(MARK) && t.includes('[End of Instructions]'), label + ': wrapped context: ' + t);
-    assert.ok(t.includes('- Reply in Spanish [id:') && t.includes('- Ana [id:'), label + ': both notes: ' + t);
+    assert.ok(t.includes('- intro note: Reply in Spanish [id:') && t.includes('- my name: Ana [id:'), label + ': both notes: ' + t);
     assert.ok(t.includes('Instructions (Automatic memory):'), label + ': memory protocol is included: ' + t);
   };
   const plain = (t, text, label) => assert.strictEqual(t, text, label + ': no context: ' + t);
