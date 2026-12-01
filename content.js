@@ -9,7 +9,7 @@
     buildPrefix, summarize, describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList,
     cleanSnippetName, filterSnippets, searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,
     langFromClass, detectBlock, suggestFilename, uniqueName, makeZip,
-    memoryUsage, resolveCount, addCounts, pruneCounts, MARKER_START,
+    resolveCount, addCounts, pruneCounts, MARKER_START,
   } = globalThis.DCK_LIB;
   const SITE = globalThis.DCK_SITE;
   const VIS = globalThis.DCK_VIS;
@@ -53,7 +53,7 @@
   let memories = [];
   const clone = value=>JSON.parse(JSON.stringify(value));
   let noteBase=[], settingsBase=null, noteSaves=0;
-  const ui = { drawer: null, strip: null, tab: 'prompts', editingId: null, editingSnippetId: null, editingMemory: null, categoryEdit: null, dragPrompt: null, settingsOpen: null, helpOpen: null, search: '', showAllVars: false, preview: null, diagAll: false, diagEvents: false };
+  const ui = { drawer: null, strip: null, tab: 'prompts', editingId: null, editingSnippetId: null, editingMemory: null, categoryEdit: null, dragPrompt: null, settingsOpen: null, helpOpen: null, search: '', memorySearch: '', showAllVars: false, preview: null, diagAll: false, diagEvents: false };
   let bypass = false; // true while we dispatch our own Enter
   let counts = {}; // messages sent per chat path, saved so a page refresh does not forget them
   let newChatCount = 0; // messages sent from the new-chat screen ("/") before the page moves to the chat's own URL
@@ -656,7 +656,6 @@
     }
     if (visOn() || vis.list.length) syncVisuals(recover ? null : vis.list.map(st => st.pre));
     xmSyncCards(force);
-    updateMemoryStatus();
   }
 
   // ---------- Slash picker ----------
@@ -844,7 +843,7 @@
     if (node.nodeType === 3) {
       if (!SITE.userMessageText(node)) return;
       const original = node.nodeValue || '';
-      if (!/^\s*\[DeepSeek Kit\]\s*\n\s*(?:Instructions \(|Things to remember about me:)/.test(original)) return;
+      if (!/^\s*\[DeepSeek Kit\]\s*\n\s*(?:Instructions \(|Memories:|Things to remember about me:)/.test(original)) return;
       const v = stripContext(original);
       if (v !== original) { node.nodeValue = v; diag.stripped += 1; }
     } else if (node.nodeType === 1) {
@@ -1253,14 +1252,14 @@
   const XM=globalThis.DCK_LIB;
   let memoryReviewed=[], xmBusy=false, xmSession=0, xmAuto=null, xmSendSerial=0, xmLastScan=0;
   const xmCards=new Map(),xmReceipts=new Map();
-  function xmEnabled(){return settings.enabled&&settings.memoryEnabled&&settings.automaticMemory===true;}
+  function xmEnabled(){return settings.enabled&&settings.memoryEnabled;}
   function xmRedraw(){
     if(ui.drawer&&ui.tab==='memory'&&ui.editingMemory===null&&ui.categoryEdit===null&&!ui.preview)render();
     refreshAll(true);
   }
   function xmStripDraft(){
     const el=getComposer();
-    if(el&&alreadyHasContext(el.value)&&el.value.includes('Instructions (Automatic memory):'))setNativeValue(el,stripContext(el.value));
+    if(el&&alreadyHasContext(el.value)&&(el.value.includes('Instructions (Automatic memory):')||el.value.includes('\nMemories:')||el.value.includes('\nThings to remember about me:')))setNativeValue(el,stripContext(el.value));
   }
   function xmCancel(){
     xmSession++;xmSendSerial++;xmAuto=null;xmReceipts.clear();xmStripDraft();
@@ -1276,7 +1275,7 @@
     return navigator.locks.request('dck_notes',async()=>{
       const r=await storeGet(['dck_memories','dck_memory_reviewed','dck_settings']);
       const stored=migrateSettings(r.dck_settings);
-      if(!xmEnabled()||!stored.enabled||!stored.memoryEnabled||stored.automaticMemory!==true)throw new Error('Automatic memory is no longer enabled');
+      if(!xmEnabled()||!stored.enabled||!stored.memoryEnabled)throw new Error('Automatic memory is no longer enabled');
       const result=fn(cleanMemories(r.dck_memories),XM.xmReviewed(r.dck_memory_reviewed),stored);
       const rev=newId();rememberRev(rev);
       await storePut({dck_memories:result.notes,dck_memory_reviewed:result.reviewed,dck_rev:rev});
@@ -1346,7 +1345,7 @@
   function xmTrackSend(text,path) {
     xmAuto = null;
     const serial = ++xmSendSerial;
-    if (!xmEnabled() || settings.memoryAutoSave !== true || !alreadyHasContext(text) || !text.includes('Instructions (Automatic memory):')) return null;
+    if (!xmEnabled() || settings.memoryAutoSave !== true) return null;
     // Track the actual send attempt immediately, independently of the message counter.
     // A newly rendered exact user message is still required before any save is possible.
     const el = getComposer();
@@ -1478,22 +1477,23 @@
       }
     }
   }
-  function xmDrawCard(st,item,before,receipt,reviewed) {
+  function xmDrawCard(st,item,before,receipt,reviewed,targetError) {
     const {p} = item;
     const name = xmSession;
     const title = receipt ? ({saved:receipt.auto?'Memory saved automatically':'Memory saved',dismissed:'Memory proposal dismissed',undone:'Memory save undone'})[receipt.status] : reviewed ? 'Memory proposal reviewed' : p.action === 'delete' ? 'Memory deletion proposed' : before ? 'Memory update proposed' : 'Memory proposed';
     const label = h('div',{class:'dck-memory-title'},icon(receipt?.status==='saved'?'check':receipt?.status==='dismissed'?'close':'archive',14),title);
     const value = receipt && receipt.status === 'saved' && receipt.after ? receipt.after.value : p.value;
     const prior = !reviewed && before ? h('div',{class:'dck-memory-prior'},before.value) : null;
-    const manualHint = !reviewed && before && (!before.automatic || !before.enabled) ? h('div',{class:'dck-memory-key'},'Existing manual or disabled note · approval required') : null;
+    const manualHint = !reviewed && targetError ? h('div',{class:'dck-memory-key'},targetError) : !reviewed && before && (!before.automatic || !before.enabled) ? h('div',{class:'dck-memory-key'},'Manual or inactive memory · approval required') : null;
     const actions = h('div',{class:'dck-memory-actions'});
     const btn = (label,fn) => h('button',{type:'button',class:'dck-memory-btn',onclick:()=>{if(name===xmSession)fn();}},label);
     if (!reviewed) {
-      actions.append(btn('Approve',()=>xmReviewProposal(item,before,p,true)),btn('Dismiss',()=>xmReviewProposal(item,before,p,false)));
+      if(!targetError)actions.append(btn('Approve',()=>xmReviewProposal(item,before,p,true)));
+      actions.append(btn('Dismiss',()=>xmReviewProposal(item,before,p,false)));
     } else if (receipt && receipt.status === 'saved' && receipt.undoable && xmSame(before,receipt.after)) {
       actions.append(btn('Undo',()=>xmUndo(item,receipt)));
     }
-    const body = h('div',{class:'dck-memory-body'},label,h('div',{class:'dck-memory-key'},p.key + (p.scope ? ' · ' + (p.scope==='core'?'Core':'Relevant') : '')),
+    const body = h('div',{class:'dck-memory-body'},label,h('div',{class:'dck-memory-key'},XM.memoryTitle(before||receipt?.before||receipt?.after||{key:p.title||p.key||'Memory'})),
       prior, value ? h('div',{class:'dck-memory-value'},value) : null,manualHint,actions);
     st.card.replaceChildren(body);
   }
@@ -1522,12 +1522,12 @@
       const p=XM.xmProposal(raw);
       if (!p) {xmShowInvalid(st);continue;}
       const item={id:JSON.stringify([path,p]),path,p};
-      const matches=memories.filter(n=>n.key.trim().toLowerCase()===p.key);
-      const before=matches[0]||null;
+      let before=null, targetError='';
+      try{before=XM.xmFind(memories,p);}catch(e){targetError=e.message;}
       const reviewed=memoryReviewed.includes(item.id), receipt=reviewed?xmReceipts.get(xmReceiptKey(xmSession,item.id)):null;
-      const sig=JSON.stringify([xmSession,item.id,before,reviewed,receipt&&receipt.status,receipt&&receipt.undoable]);
-      if (st.sig!==sig) {xmSetSourceOpen(st,false);xmDrawCard(st,item,before,receipt,reviewed);st.sig=sig;}
-      if (response && response.contains(pre) && xmAuto && !xmAuto.oldBlocks.has(pre) && !xmAuto.oldProposals.has(raw) && !reviewed && p.action==='upsert' && matches.length<=1 && (!before||(before.automatic&&before.enabled)) && now-st.changed>=1500) readyAuto.push({item,before});
+      const sig=JSON.stringify([xmSession,item.id,before,targetError,reviewed,receipt&&receipt.status,receipt&&receipt.undoable]);
+      if (st.sig!==sig) {xmSetSourceOpen(st,false);xmDrawCard(st,item,before,receipt,reviewed,targetError);st.sig=sig;}
+      if (response && response.contains(pre) && xmAuto && !xmAuto.oldBlocks.has(pre) && !xmAuto.oldProposals.has(raw) && !reviewed && p.action==='upsert' && !targetError && (!before||(before.automatic&&before.enabled)) && now-st.changed>=1500) readyAuto.push({item,before});
     }
     for (const [pre,st] of xmCards) if (!live.has(pre) || !pre.isConnected) {xmDropCard(st);xmCards.delete(pre);}
     // Fail closed if there are multiple proposals in a response, even if only one is currently valid.
@@ -1640,7 +1640,6 @@
     }
     if (!memories.length) body.append(h('div', { class: 'dck-hint' }, 'No notes yet.'));
     body.append(newButton('New note', () => { ui.editingMemory = NEW_ITEM; render(); }), categoryButton('memory'));
-    updateMemoryStatus();
   }
 
   // ---------- Snippets tab ----------
@@ -2033,7 +2032,7 @@
       if (p || builtin) overlay(drawer, creating ? 'New prompt' : 'Edit prompt', promptEditor(p, builtin, creating), () => { ui.editingId = null; render(); });
     } else if (ui.tab === 'memory' && ui.editingMemory !== null) {
       const creating = ui.editingMemory === NEW_ITEM;
-      const m = creating ? { id: newId(), key: '', value: '', importance: 'called', enabled: true } : memories.find(note => note.id === ui.editingMemory);
+      const m = creating ? { id: newId(), key: '', value: '', importance: 'first', enabled: true } : memories.find(note => note.id === ui.editingMemory);
       if (m) overlay(drawer, creating ? 'New note' : 'Edit note', memoryEditor(m, creating), () => { ui.editingMemory = null; render(); });
     } else if (ui.tab === 'snippets' && ui.editingSnippetId !== null) {
       const creating = ui.editingSnippetId === NEW_ITEM;
