@@ -76,10 +76,10 @@ async function boot(stored, memories) {
   {
     const a = await boot({}, [{ key: 'my name', value: 'Ana', importance: 'always' }, { key: 'favorite editor', value: 'vim', importance: 'called' }]);
     const strip = a.doc.getElementById('dck-strip');
-    assert.ok(strip.textContent.includes('Next message includes') && strip.textContent.includes('Default') && strip.textContent.includes('1 memory'), strip.textContent);
+    assert.ok(strip.textContent.includes('Next message includes') && strip.textContent.includes('Default') && strip.textContent.includes('Automatic memory') && strip.textContent.includes('2 memories'), strip.textContent);
     assert.ok(/~\d+ tokens/.test(strip.textContent));
     a.type(a.ta, 'which editor is best');
-    assert.ok(strip.textContent.includes('2 memories'), 'strip updates while typing: ' + strip.textContent);
+    assert.ok(strip.textContent.includes('2 memories'), 'first-message memories do not depend on keywords: ' + strip.textContent);
     const chips = a.doc.getElementById('dck-chips');
     assert.ok(chips, 'chips element exists');
     assert.ok(chips.textContent.includes('Kit') && chips.textContent.includes('Default') && chips.textContent.includes('2 memories') && chips.textContent.includes('Hidden'), chips.textContent);
@@ -610,7 +610,7 @@ async function boot(stored, memories) {
 
   // ---------- 8. Send flows ----------
   {
-    const a = await boot({ prompts: [{ id: 'p', name: 'Custom', text: 'Be brief', enabled: true, schedule: 'first' }] });
+    const a = await boot({ showInjected: true, prompts: [{ id: 'p', name: 'Custom', text: 'Be brief', enabled: true, schedule: 'first' }] });
     a.type(a.ta, 'hello');
     const e1 = a.key(a.ta, 'Enter');
     assert.ok(e1.defaultPrevented, 'visible mode: first Enter inserts');

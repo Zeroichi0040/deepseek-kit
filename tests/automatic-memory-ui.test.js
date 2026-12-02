@@ -6,6 +6,11 @@ const disk={dck_settings:{enabled:true,memoryEnabled:true,showInjected:true,defa
 async function boot(){
   const dom=new JSDOM('<!doctype html><body><div id="composer"><textarea></textarea><button type="submit" aria-label="Send"><svg></svg></button></div></body>',{url:'https://chat.deepseek.com/a/chat/s/test',runScripts:'outside-only',pretendToBeVisual:true});
   const w=dom.window;let tail=Promise.resolve();
+  // Disconnect observers before JSDOM destroys its document; queued mutation callbacks
+  // must not execute against an already closed window.
+  const observers=[], NativeObserver=w.MutationObserver;
+  w.MutationObserver=class extends NativeObserver { constructor(fn){super(fn);observers.push(this);} };
+  const close=()=>{for(const observer of observers)observer.disconnect();w.close();};
   Object.defineProperty(w.navigator,'locks',{value:{request:(name,fn)=>{const r=tail.then(fn);tail=r.catch(()=>{});return r;}}});
   w.chrome={runtime:{getManifest:()=>({version:'0.22.0'})},storage:{local:{get:(keys,cb)=>cb(JSON.parse(JSON.stringify(disk))),set:(o,cb)=>{Object.assign(disk,JSON.parse(JSON.stringify(o)));if(cb)cb();}}}};
   w.confirm=()=>true;
@@ -20,7 +25,7 @@ async function boot(){
     const md=d.createElement('div');md.className='ds-markdown';const box=d.createElement('div');box.className='md-code-block';
     const pre=d.createElement('pre'),code=d.createElement('code');code.className='language-dck-memory';code.textContent=raw;pre.append(code);box.append(pre);md.append(box);msg.append(md);composer.before(msg);return {box,code,msg};
   };
-  return {w,d,drawer,composer,toggle,btn,reply,ta:composer.querySelector('textarea')};
+  return {w,d,drawer,composer,toggle,btn,reply,close,ta:composer.querySelector('textarea')};
 }
 (async()=>{
   let a=await boot();
@@ -72,7 +77,7 @@ async function boot(){
     assert.equal(a.d.querySelectorAll('[data-dck-memory-card]').length,0);
     assert.equal(a.d.querySelectorAll('[data-dck-memory-source]').length,0);
     assert.equal(disk.dck_memories.length,2,'disabling extraction preserves notes');
-  }finally{a.w.close();}
+  }finally{a.close();}
   a=await boot();
   try{
     assert.equal(a.drawer.querySelector('[aria-label="Use memory"]').checked,false);
@@ -81,7 +86,7 @@ async function boot(){
     await a.toggle('Use memory');await a.btn('Insert now');
     assert.ok(a.ta.value.includes('Prefers Python for prototyping'));
     assert.ok(a.ta.value.includes('Instructions (Automatic memory):'));
-  }finally{a.w.close();}
+  }finally{a.close();}
   // Grouped arrays: bulk approve, independent undo, bulk dismiss, malformed and conflicting batches.
   a=await boot();
   try{
@@ -124,6 +129,6 @@ async function boot(){
     assert.equal(disk.dck_memories.find(n=>n.id==='manual').value,'Sample user');
     assert.ok([...a.d.querySelectorAll('[data-dck-memory-card]')].some(n=>n.textContent.includes('Should require approval')&&n.textContent.includes('Approve')));
     assert.ok([...a.d.querySelectorAll('[data-dck-memory-card]')].some(n=>n.textContent.includes('saved automatically')));
-  }finally{a.w.close();}
+  }finally{a.close();}
   console.log('Automatic memory UI passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
