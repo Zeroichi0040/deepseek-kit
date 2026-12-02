@@ -429,3 +429,11 @@ html[data-dck-fold] [style*="--collapsible-area-title-height"]:has(> .ds-think-c
 .dck-memory-category .dck-memory-row.inactive .dck-grow { opacity:.65; }
 .dck-memory-inactive { font-size:10px; font-weight:400; color:var(--k-muted); margin-left:6px; }
 .dck-memory-warning { padding:5px 0; }
+
+/* A batch has a single surface with contiguous compact rows. */
+.dck-memory-batch-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 16px; }
+.dck-memory-batch-row { padding:8px 16px; gap:4px; border-top:1px solid var(--v-border); }
+.dck-memory-batch-row .dck-memory-batch-status { font-size:11px; color:var(--v-muted); font-weight:400; }
+.dck-memory-batch-row .dck-memory-key { font-weight:600; }
+.dck-memory-batch-row .dck-memory-btn { padding:3px 9px; }
+.dck-memory-batch-actions { padding:10px 16px; border-top:1px solid var(--v-border); }
