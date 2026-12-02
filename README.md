@@ -4,7 +4,7 @@ A local-first toolkit for **DeepSeek Chat**. Add reusable prompts, lightweight m
 
 DeepSeek Kit is an independent, community-made browser extension. It is not affiliated with or endorsed by DeepSeek.
 
-> **Current version:** 0.22.0  
+> **Current version:** 0.23.0  
 > **Compatibility:** Chrome and Chromium-based browsers (including Edge and Brave), Chrome 105+
 
 ## What it adds
@@ -53,16 +53,13 @@ Prompts that are due are combined in the same context block. **Insert now** igno
 
 ### Memory
 
-Use **New note** to open the note editor and enter a key, value, and category. Categories can be created, renamed, collapsed, or deleted without deleting their notes.
+**Use memory** includes active notes and automatic memory instructions on the first message of each new chat, independent of the Default prompt. **Insert now** can explicitly refresh them in an existing chat. Notes are not repeated on ordinary follow-up messages.
 
-- **Always** notes are eligible for every context insertion.
-- **First message** notes are included once, with the first message of a chat, like a prompt scheduled for the first message. They are sent even when no prompt is due, and **Insert now** includes them regardless of the chat position.
-- **When mentioned** notes are eligible when a word from their key appears in your message.
-- Disable individual notes without deleting them.
-- Set a token budget to limit how much memory can be included. Notes are considered in this order: First message notes that are due (they get only one automatic chance, so they come first), then Always notes, then When mentioned notes. Within each group they keep the order of your list, and what fits is sent in list order. Notes that do not fit are marked **Over budget**.
-- **In next message** means the note will really be sent. Memory only travels with a context insertion, so when nothing is due for the next message (no prompt is scheduled and no First message note is waiting), notes that would otherwise qualify read **Eligible, nothing due**, and the token line under the budget says that no memory is added and how many tokens are eligible. With the Kit switched off, notes read **Paused**.
+Create or edit a note with a title, memory text and category. Categories are collapsible, and search matches titles, values and categories. Previously disabled notes stay inactive until explicitly restored in their editor. All other legacy notes use the first-message schedule. A large-memory warning is shown rather than silently dropping notes.
 
-The token count shown in the Kit is an estimate based on characters, not an exact model tokenizer count.
+DeepSeek can propose one or multiple changes in inline memory cards. A JSON array is displayed as a compact grouped card with individual and bulk approval/dismissal controls. Separate single-operation blocks are also supported. Up to ten operations per reply are allowed; malformed arrays and conflicting targets are rejected. Eligible auto-saves are committed together after the reply settles. **Automatically save memories** is optional and off by default; it saves eligible new memories and updates to automatically created active notes. Changes to manual or inactive notes and deletions require approval. Undo is available in the current tab and will not overwrite a newer edit.
+
+Memories are stored locally by the extension and shared across DeepSeek accounts in that browser profile. The model receives title/value pairs under `Memories:` with stable IDs for updates. Titles preserve the meaning of short values; IDs are editing references, not memory content. No conversation archive or semantic recall is included.
 
 ### Snippets
 
@@ -272,3 +269,5 @@ The suite covers pure logic, DeepSeek page finders, UI behavior, question forms,
 ---
 
 DeepSeek Kit is an independent open-source project. DeepSeek and related product names are trademarks of their respective owners.
+
+

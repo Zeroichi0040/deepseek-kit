@@ -1052,12 +1052,12 @@ async function drawerOrganization() {
   await handle('Beta').dragTo(p.locator('[data-category="General"] .dck-category-head'));
   assert.strictEqual(await p.locator('[data-category="General"] [aria-label="Edit Beta prompt"]').count(), 1, 'drop into collapsed category expands it');
   await p.getByRole('tab', { name: /Memory/ }).click();
-  await button('About Token budget').click();
-  assert.ok(await p.getByText('Maximum estimated memory tokens added to one message. 0 means no limit.').isVisible());
+  await button('About Use memory').click();
+  assert.ok(await p.getByText(/Include active memories and memory instructions/).isVisible());
   await button('New note').click();
   const noteEditor = dialog('New note');
-  const keyInput = noteEditor.getByRole('textbox', { name: 'Key', exact: true });
-  const valueInput = noteEditor.getByRole('textbox', { name: 'Value', exact: true });
+  const keyInput = noteEditor.getByRole('textbox', { name: 'Title', exact: true });
+  const valueInput = noteEditor.getByRole('textbox', { name: 'Memory', exact: true });
   await noteEditor.getByRole('button', { name: 'Save', exact: true }).click();
   assert.ok(await noteEditor.isVisible(), 'empty note must not be saved');
   await keyInput.fill('test');
@@ -1102,8 +1102,8 @@ async function twoTabs() {
   await A.click('#dck-fab');
   await memTab(A).click();
   await A.getByRole('button', { name: 'New note', exact: true }).click();
-  await A.fill('[aria-label="Key"]', 'my city');
-  await A.fill('[aria-label="Value"]', 'Sample City');
+  await A.fill('[aria-label="Title"]', 'my city');
+  await A.fill('[aria-label="Memory"]', 'Sample City');
   await A.getByRole('dialog', { name: 'New note' }).getByRole('button', { name: 'Save' }).click();
   await B.waitForFunction(() => { const t = Array.from(document.querySelectorAll('[role=tab]')).find((x) => x.textContent.indexOf('Memory') === 0); return !!t && /1$/.test(t.textContent); }, null, { timeout: 3000 });
   ok('a note added in one tab shows up in the other without a reload');
@@ -1171,8 +1171,8 @@ async function firstMessageMemory() {
   };
   const withNotes = (t, label) => {
     assert.ok(t.startsWith(MARK) && t.includes('[End of Instructions]'), label + ': wrapped context: ' + t);
-    assert.ok(t.includes('- intro note: Reply in Spanish') && t.includes('- my name: Ana'), label + ': both notes: ' + t);
-    assert.ok(!t.includes('Instructions (') , label + ': no prompt is part of it: ' + t);
+    assert.ok(t.includes('- intro note: Reply in Spanish [id:') && t.includes('- my name: Ana [id:'), label + ': both notes: ' + t);
+    assert.ok(t.includes('Instructions (Automatic memory):'), label + ': memory protocol is included: ' + t);
   };
   const plain = (t, text, label) => assert.strictEqual(t, text, label + ': no context: ' + t);
 
@@ -1181,18 +1181,17 @@ async function firstMessageMemory() {
   await p0.click('#dck-fab');
   for (const name of ['Default', 'Visuals', 'Questions']) await p0.locator('input[aria-label="Enable ' + name + ' prompt"]').evaluate((el) => el.click());
   await close(p0);
-  await waitStrip(p0, /Nothing is due/);
-  plain(await send(p0, 'plain', false, false), 'plain', 'control, before any note exists');
-  ok('first-message memory: with every prompt off and no notes nothing is added (control)');
+  await waitStrip(p0, /Automatic memory/);
+  const initial=await send(p0, 'plain', false, true);
+  assert.ok(initial.includes('Instructions (Automatic memory):')&&!initial.includes('Memories:'),'empty memory still injects its protocol');
 
   // ----- one First message note and one Always note
   await p0.click('#dck-fab');
   await tab(p0, 'Memory');
   const addNote = async (key, value, when) => {
     await p0.getByRole('button', { name: 'New note', exact: true }).click();
-    await p0.fill('[aria-label="Key"]', key);
-    await p0.fill('[aria-label="Value"]', value);
-    await p0.selectOption('[aria-label="When to include"]', when);
+    await p0.fill('[aria-label="Title"]', key);
+    await p0.fill('[aria-label="Memory"]', value);
     await p0.getByRole('dialog', { name: 'New note' }).getByRole('button', { name: 'Save' }).click();
   };
   await addNote('intro note', 'Reply in Spanish', 'first');
