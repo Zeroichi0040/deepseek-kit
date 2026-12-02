@@ -1523,13 +1523,14 @@
     } else if (receipt && receipt.status === 'saved' && receipt.undoable && xmSame(before,receipt.after)) {
       actions.append(btn('Undo',()=>xmUndo(item,receipt)));
     }
-    const body = h('div',{class:'dck-memory-body'},label,h('div',{class:'dck-memory-key'},XM.memoryTitle(before||receipt?.before||receipt?.after||{key:p.title||p.key||'Memory'})),
-      prior, value ? h('div',{class:'dck-memory-value'},value) : null,manualHint,actions);
+    const memoryName=XM.memoryTitle(before||receipt?.before||receipt?.after||{key:p.title||p.key||'Memory'});
+    const details=[prior,value?h('div',{class:'dck-memory-value'},value):null,manualHint];
     if(grouped){
-      body.classList.add('dck-memory-batch-row');
       label.classList.add('dck-memory-batch-status');
+      return h('div',{class:'dck-memory-body dck-memory-batch-row'},
+        h('div',{class:'dck-memory-batch-details'},h('div',{class:'dck-memory-key'},memoryName),...details,label),actions);
     }
-    return body;
+    return h('div',{class:'dck-memory-body'},label,h('div',{class:'dck-memory-key'},memoryName),...details,actions);
   }
   function xmDrawCard(st,rows){
     const session=xmSession;

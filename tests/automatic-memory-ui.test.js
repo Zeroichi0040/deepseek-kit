@@ -82,5 +82,48 @@ async function boot(){
     assert.ok(a.ta.value.includes('Prefers Python for prototyping'));
     assert.ok(a.ta.value.includes('Instructions (Automatic memory):'));
   }finally{a.w.close();}
+  // Grouped arrays: bulk approve, independent undo, bulk dismiss, malformed and conflicting batches.
+  a=await boot();
+  try{
+    const batch=[{action:'upsert',title:'Coffee order',value:'Test: espresso'},{action:'upsert',title:'Desk plant',value:'Test: Gerald'},{action:'upsert',title:'Debug ritual',value:'Test: two test runs'},{action:'upsert',title:'Weekend hobby',value:'Test: keyboard repair'}];
+    const button=(card,name)=>{const b=[...card.querySelectorAll('button')].find(x=>x.textContent===name);assert.ok(b,name);return b;};
+    const group=a.reply(JSON.stringify(batch));
+    await sleep(1800);
+    const card=group.box.nextElementSibling;
+    assert.ok(card.textContent.includes('4 memory proposals'));
+    assert.equal(card.querySelectorAll('.dck-memory-batch-row').length,4);
+    assert.ok(group.box.hasAttribute('data-dck-memory-source'));
+    button(card,'Approve all').click();await sleep(120);
+    assert.ok(batch.every(p=>disk.dck_memories.some(n=>n.key===p.title)));
+    assert.equal(card.querySelectorAll('button').length,4);
+    button(card.querySelectorAll('.dck-memory-batch-row')[1],'Undo').click();await sleep(120);
+    assert.ok(!disk.dck_memories.some(n=>n.key==='Desk plant'));
+    assert.ok(disk.dck_memories.some(n=>n.key==='Coffee order'));
+    const dismiss=a.reply(JSON.stringify([{...batch[0],title:'Dismiss A'},{...batch[1],title:'Dismiss B'}]));
+    await sleep(1800);button(dismiss.box.nextElementSibling,'Dismiss all').click();await sleep(120);
+    assert.ok(!disk.dck_memories.some(n=>n.key.startsWith('Dismiss')));
+    const invalid=a.reply(JSON.stringify([batch[0],{action:'invalid'}]));
+    const conflict=a.reply(JSON.stringify([{...batch[0],title:'Conflict'},{...batch[1],title:'conflict'}]));
+    await sleep(1800);
+    assert.ok(invalid.box.nextElementSibling.textContent.includes('Invalid memory proposal'));
+    assert.ok(conflict.box.nextElementSibling.textContent.includes('Conflicting operations'));
+    assert.ok(![...conflict.box.nextElementSibling.querySelectorAll('button')].some(x=>x.textContent.startsWith('Approve')));
+    // Multiple separate blocks in a confirmed reply, with a manual note protected.
+    const send=a.composer.querySelector('button');
+    a.ta.value='Here are multiple new test memories';
+    await a.btn('Insert now');
+    send.addEventListener('click',()=>{
+      const user=a.d.createElement('div');user.className='fbb737a4';user.textContent='Here are multiple new test memories';a.composer.before(user);a.ta.value='';
+      const first=a.reply(JSON.stringify([{action:'upsert',title:'Auto A',value:'Test A'},{action:'upsert',title:'Auto B',value:'Test B'}]));
+      const second=a.reply(JSON.stringify({action:'upsert',title:'Auto C',value:'Test C'}));
+      const protectedNote=a.reply(JSON.stringify({action:'upsert',id:'manual',value:'Should require approval'}));
+      first.msg.firstElementChild.append(second.box,protectedNote.box);second.msg.remove();protectedNote.msg.remove();
+    },{once:true});
+    send.click();await sleep(3300);
+    for(const title of ['Auto A','Auto B','Auto C'])assert.ok(disk.dck_memories.some(n=>n.key===title),title+' auto-saved');
+    assert.equal(disk.dck_memories.find(n=>n.id==='manual').value,'Sample user');
+    assert.ok([...a.d.querySelectorAll('[data-dck-memory-card]')].some(n=>n.textContent.includes('Should require approval')&&n.textContent.includes('Approve')));
+    assert.ok([...a.d.querySelectorAll('[data-dck-memory-card]')].some(n=>n.textContent.includes('saved automatically')));
+  }finally{a.w.close();}
   console.log('Automatic memory UI passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
