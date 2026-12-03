@@ -255,6 +255,7 @@ async function smarterInteractions() {
         textarea.addEventListener('keydown', event => {
           if (event.key !== 'Enter') return;
           event.preventDefault();
+          if (window.ignoreSend) return;
           const text = textarea.value;
           window.submitted.push(text);
           setTimeout(() => { textarea.value = ''; }, 400);
@@ -304,6 +305,13 @@ async function smarterInteractions() {
     assert.equal(await composer.inputValue(), '');
     assert.deepEqual(await p.evaluate(() => window.submitted), []);
     await p.locator('[data-testid=attachment-preview]').evaluate(el => el.remove());
+    await p.evaluate(() => { window.ignoreSend = true; });
+    await currentChips.first().click();
+    await p.waitForFunction(() => !document.querySelector('[data-message-id=current] .dck-followups button')?.disabled);
+    assert.ok((await composer.inputValue()).endsWith('\n\nCompare the prices'));
+    assert.deepEqual(await p.evaluate(() => window.submitted), []);
+    await composer.fill('');
+    await p.evaluate(() => { window.ignoreSend = false; });
     await currentChips.first().evaluate(el => { el.click(); el.click(); el.closest('.dck-followup-row').nextElementSibling.querySelector('button').click(); });
     await p.waitForFunction(() => !document.querySelector('#composer textarea').value);
     const submitted = await p.evaluate(() => window.submitted);
@@ -383,7 +391,7 @@ async function smarterInteractions() {
     assert.ok(await reply.locator('#suggestion pre').isVisible(), 'disabled follow-ups leave their source visible');
     await toggle(p, 'Markdown table tools');
     await reply.locator('.dck-table-actions').waitFor({state:'detached'});
-    assert.deepEqual(await labels(), ['Plan 10', 'Plan 2', 'Alpha']);
+    assert.deepEqual(await labels(), ['Updated', 'Another']);
     await toggle(p, 'Markdown table tools');
     await reply.locator('.dck-table-actions').waitFor();
     await other.close();
