@@ -1,10 +1,11 @@
 # DeepSeek Kit
 
-A local-first toolkit for **DeepSeek Chat**. Add reusable prompts, lightweight memory, slash snippets, richer code blocks, interactive questions, and inline visuals to `chat.deepseek.com`.
+A local-first toolkit for **DeepSeek Chat**. Add reusable prompts, lightweight memory, slash snippets, richer code blocks, interactive questions, follow-up suggestions, native table controls, and inline visuals to `chat.deepseek.com`.
 
 DeepSeek Kit is an independent, community-made browser extension. It is not affiliated with or endorsed by DeepSeek.
 
-> **Current version:** 0.23.0  
+> **Current version:** 0.24.0
+>
 > **Compatibility:** Chrome and Chromium-based browsers (including Edge and Brave), Chrome 105+
 
 ## What it adds
@@ -17,7 +18,9 @@ DeepSeek Kit is an independent, community-made browser extension. It is not affi
 | **Context controls** | See what will be added to your next message, preview it, or insert it immediately. Choose whether inserted context stays visible for review or is hidden and sent automatically. |
 | **Code blocks** | Collapse long blocks (or every block), show line numbers, preview Markdown, and collect multiple code blocks into a ZIP. |
 | **Question forms** | Turn model-generated `ask` blocks into forms with single-choice, multiple-choice, and free-text questions. |
-| **Charts and widgets** | Render JSON charts as SVG and run small interactive HTML demos in an isolated sandbox. |
+| **Follow-up suggestions** | Send an optional model-suggested next message from a chip below its reply. |
+| **Tables** | Sort native Markdown tables, copy the visible rows, and download CSV. |
+| **Charts and widgets** | Render JSON charts as SVG, resize inline widgets, and download self-contained HTML. |
 | **Composer helpers** | Continue numbered and bulleted lists with Shift+Enter. Optionally fold DeepSeek's reasoning blocks. |
 | **Settings and backup** | Diagnostics, import/export, and settings that sync between open tabs through local extension storage. |
 
@@ -147,11 +150,21 @@ For multi-question forms, questions appear one at a time with a counter and navi
 
 Answers are submitted straight away by default. To have them added to the message box for you to review and send yourself, turn off **Settings → Messages → Send answers straight away**. If first-message context is still due, Hidden mode attaches it and sends; in Visible mode Kit inserts that context first and lets you review it as usual.
 
-The built-in **Questions** prompt teaches DeepSeek the expected format. You can edit it in the Prompts area, or switch it off there if you do not want question forms; Kit has no separate setting for drawing them.
+The built-in **Questions** prompt encourages forms when several related decisions are needed or when a meaningful choice benefits from options. Simple clarifications stay in prose. You can edit or switch off the prompt in **Prompts**.
+
+## Follow-up suggestions
+
+DeepSeek can put up to three short next messages in a `dck-followups` fence containing a JSON array of strings. Kit displays suggestions beneath the finished answer. Clicking one sends the text shown on the chip through the normal composer. Kit leaves any draft intact. In Visible mode, due context still requires review before you send.
+
+Turn this off under **Settings → Messages → Follow-up suggestions**. Kit includes the instruction with first-message context. In an existing conversation, use **Insert now** to introduce it. Kit rebuilds chips from the conversation after a refresh and recognizes a matching next user message when that message is available in the page.
+
+## Markdown tables
+
+Use a column's sort button to cycle through ascending, descending and original order. Sorting supports rectangular Markdown tables with a single header row. **Copy table** copies tab-separated cells and **CSV** downloads comma-separated cells, both in the current display order. Formula-like values are escaped for spreadsheets. Sorting resets when the page reloads or DeepSeek replaces the table.
 
 ## Charts and interactive widgets
 
-The built-in **Visuals** prompt teaches DeepSeek two optional output formats. When a finished code block uses one of these language tags, Kit renders it as a card.
+The built-in **Default** and **Visuals** prompts encourage DeepSeek to use a chart when data patterns matter, a widget when changing inputs helps explain something, and prose for straightforward answers. Kit renders finished `chart` and `viz` fences as cards. Existing prompt customizations are preserved.
 
 ### Charts: `chart`
 
@@ -180,6 +193,8 @@ A widget block contains a self-contained HTML snippet (HTML, CSS, and JavaScript
 Widgets run in an opaque-origin iframe with scripts enabled but without same-origin access. The Content Security Policy blocks fetch/XHR-style connections and external resource loads; the iframe sandbox blocks popups and navigation to the host page. **Important limitation:** browsers still allow a document to navigate its own iframe, and there is no portable CSP directive that forbids this. Treat generated widget code as untrusted: the sandbox isolates it from the DeepSeek page, but it is not a guarantee of zero outbound navigation.
 
 The sandbox provides a small set of ready-made classes, including `v-card`, `v-title`, `v-btn`, `v-btn-outline`, `v-row`, `v-control-group`, `v-label`, and `v-stat`. Keep the background transparent and size content to itself; viewport-height sizing is not supported.
+
+Drag the lower-right corner to resize an inline widget or choose **Full size** to open a larger view. Choose **HTML** to save a standalone file with Kit's widget styles and script-only iframe sandbox. Open it in a browser to run the generated code. Treat the downloaded file as untrusted and leave the sandbox in place when sharing it.
 
 If a chart or widget fails, its card explains the error. **Send error to DeepSeek** puts the error into your message box; it does not send it automatically. **Code** shows the original block.
 
@@ -250,7 +265,7 @@ npm test
 
 `npm test` runs the unit tests and real-Chromium end-to-end tests. It fails when Playwright or Chromium is missing; browser coverage is never silently skipped. Use `npm run test:unit` when you intentionally want to run only the unit tests, or `npm run test:e2e` to run the browser integration tests directly.
 
-The suite covers pure logic, DeepSeek page finders, UI behavior, question forms, Markdown rendering, chart rendering, hardening, refresh behavior, and real-Chromium integration.
+The suite covers pure logic, DeepSeek page finders, UI behavior, question forms, Markdown rendering, chart rendering, follow-up streaming and regeneration, table sorting and export, offline widget playback, hardening, and refresh behavior.
 
 ### Project structure
 
@@ -260,6 +275,7 @@ The suite covers pure logic, DeepSeek page finders, UI behavior, question forms,
 | `content.js` | Extension runtime, panel UI, storage, context insertion, and feature coordination |
 | `lib.js` | Pure logic: settings migration, schedules, variables, memory budgeting, snippets, and ZIP creation |
 | `site.js` | DeepSeek-specific DOM finders and diagnostics probes |
+| `tables.js` | Native Markdown table sorting and export |
 | `ask.js` | Parsing and rendering interactive question forms |
 | `markdown.js` | Safe Markdown preview renderer |
 | `visuals.js` | SVG chart renderer and isolated widget document |

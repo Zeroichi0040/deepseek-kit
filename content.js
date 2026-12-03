@@ -9,12 +9,13 @@
     buildPrefix, summarize, describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList,
     cleanSnippetName, filterSnippets, searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,
     langFromClass, detectBlock, suggestFilename, uniqueName, makeZip,
-    resolveCount, addCounts, pruneCounts, MARKER_START,
+    resolveCount, addCounts, pruneCounts, MARKER_START, parseFollowups,
   } = globalThis.DCK_LIB;
   const SITE = globalThis.DCK_SITE;
   const VIS = globalThis.DCK_VIS;
   const MD = globalThis.DCK_MD;
   const ASK = globalThis.DCK_ASK;
+  const TABLES = globalThis.DCK_TABLES;
 
   // ---------- Extension runtime ----------
   const store = chrome.storage.local;
@@ -250,6 +251,7 @@
         applyFold();
         render();
         syncAll();
+        refreshAll(true);
         if (settings.showInjected === false) scheduleStrip([document.body]);
         logEvent('Updated from another tab');
         if (editing) toast('Updated from another tab - your open edit was closed');
@@ -654,7 +656,9 @@
       lastRecoveryScan = Date.now();
       if (!force && codeRenderingOn()) syncAll();
     }
+    if (recover || tableGeneration) syncTables(recover ? null : []);
     if (visOn() || vis.list.length) syncVisuals(recover ? null : vis.list.map(st => st.pre));
+    syncFollowups(recover ? null : []);
     xmSyncCards(force);
   }
 
@@ -879,7 +883,12 @@
           if(xmEnabled())xmPrimeCards(dirty);
           if (code) scheduleCodeScan(dirty);
           if (visuals) scheduleVisScan(dirty);
+          if (settings.enabled) scheduleFollowupScan(dirty);
         }
+      }
+      if (settings.enabled) {
+        const tables = SITE.affectedTables(records);
+        if (tables.length) scheduleTableScan(tables);
       }
       if (settings.collapseThinking) scheduleThinkScan();
       if (settings.enabled || tt.timer) scheduleThinkTimerScan();
@@ -1853,7 +1862,7 @@
   function renderSettings(body) {
     const onCount = (list) => list.filter(Boolean).length + ' of ' + list.length + ' on';
     body.append(group('Chat Behavior'));
-    body.append(accordion('messages', 'Messages', onCount([settings.autoInsertOnEnter, settings.showSummary, settings.showChips, !!settings.collapseThinking, !!settings.listContinue, !!settings.askAutoSend]), (box) => {
+    body.append(accordion('messages', 'Messages', onCount([settings.autoInsertOnEnter, settings.showSummary, settings.showChips, !!settings.collapseThinking, !!settings.listContinue, !!settings.askAutoSend, settings.followupSuggestions !== false]), (box) => {
       box.append(settingRow('Continue lists with Shift+Enter', null, !!settings.listContinue, (v) => { settings.listContinue = v; commit(); }));
       box.append(settingRow('Insert context on Enter', 'When enabled, Kit automatically adds scheduled prompts and eligible memory to your message when you send it. When disabled, use Insert now to add context manually.', settings.autoInsertOnEnter, (v) => { settings.autoInsertOnEnter = v; commit(); }));
       box.append(settingRow('Next-message summary', 'Shows which prompts and memories are scheduled to be included in your next message. This is not a summary of your conversation.', settings.showSummary, (v) => { settings.showSummary = v; commit(); }));
@@ -1862,6 +1871,9 @@
       box.append(settingRow('Send answers straight away', 'When enabled, submitting a question form sends your answers immediately. When disabled, answers are inserted into the message box for you to review and send.', !!settings.askAutoSend, (v) => {
         settings.askAutoSend = v; commit();
         vis.list.forEach((st) => { if (st.ask) st.ask.setSubmitLabel(askLabel()); });
+      }));
+      box.append(settingRow('Follow-up suggestions', null, settings.followupSuggestions !== false, (v) => {
+        settings.followupSuggestions = v; commit();
       }));
       box.append(h('div', { class: 'dck-setrow' },
         h('div', { class: 'dck-grow' }, h('div', { class: 'dck-name' }, 'Kit button position'), h('div', { class: 'dck-sub' }, 'Drag the button to move it; it docks to the nearest side')),
@@ -2432,6 +2444,142 @@
   }
   const scheduleCodeScan = batchBlocks(syncAll);
 
+  // ---------- Native Markdown tables ----------
+  const tableControls = new Map();
+  let tableGeneration = null;
+  function generatingResponse() {
+    return SITE.sendControl(getComposer(), true).state === 'stop' ? SITE.chatMessages().at(-1) : null;
+  }
+
+  function syncTables(tables = null) {
+    for (const [table, controls] of tableControls) {
+      if (settings.enabled && table.isConnected && SITE.assistantResponse(table)) continue;
+      controls.remove();
+      tableControls.delete(table);
+    }
+    const generating = settings.enabled ? generatingResponse() : null;
+    if (tableGeneration !== generating) tables = null;
+    tableGeneration = generating;
+    if (!settings.enabled) return;
+    for (const table of tables || SITE.assistantTables()) {
+      if (!table.isConnected || !SITE.assistantResponse(table)) continue;
+      let controls = tableControls.get(table);
+      if (generating?.contains(table)) {
+        controls?.remove();
+        tableControls.delete(table);
+        continue;
+      }
+      if (!table.rows.length) continue;
+      if (!controls) {
+        controls = TABLES.enhanceTable(table, {
+          copy: async (text) => {
+            try { await navigator.clipboard.writeText(text); toast('Table copied'); }
+            catch (_) { toast('Could not copy table'); }
+          },
+          save: (text) => saveFile('table.csv', '\ufeff' + text, 'text/csv;charset=utf-8'),
+        });
+        tableControls.set(table, controls);
+      }
+      controls.sync(SITE.tableAnchor(table));
+    }
+  }
+  const scheduleTableScan = batchBlocks(syncTables);
+
+  // ---------- Optional follow-ups from an assistant's dck-followups fence ----------
+  const followupBlocks = new Map();
+  const followupCards = new Map();
+  const usedFollowups = new Set();
+  let followupPending = false;
+
+  async function submitFollowup(card, text) {
+    if (!settings.enabled || settings.followupSuggestions === false || followupPending || usedFollowups.has(card.key) ||
+        card.path !== location.pathname || !card.el.isConnected || !card.block.pre.isConnected ||
+        SITE.assistantResponse(card.block.pre) !== card.block.response || card.block.pre.textContent !== card.block.text) return;
+    const el = getComposer();
+    if (!el || el.disabled || el.readOnly) { toast('Message box unavailable'); return; }
+    if (SITE.sendControl(el, true).state === 'stop') { toast('Wait for DeepSeek to finish'); return; }
+    if (el.value.trim()) { toast('Finish your draft before sending a suggestion'); return; }
+    followupPending = true;
+    setFollowupButtons();
+    try {
+      setNativeValue(el, text);
+      el.focus();
+      const result = await sendWithConfirmation(el, { reviewOnContext: true });
+      if (result !== 'cancelled') usedFollowups.add(card.key);
+      if (result === 'review') toast('Context added - review it, then send');
+      else if (result === 'unconfirmed') toast('Send not confirmed - check the chat before retrying');
+      else if (result !== 'sent' && result !== 'cancelled') toast('Could not send automatically - your suggestion is in the message box');
+    } finally {
+      followupPending = false;
+      setFollowupButtons();
+    }
+  }
+
+  function setFollowupButtons() {
+    for (const card of followupCards.values()) {
+      const disabled = followupPending || usedFollowups.has(card.key);
+      for (const button of card.el.children) if (button.disabled !== disabled) button.disabled = disabled;
+    }
+  }
+
+  function syncFollowups(pres = null) {
+    const now = Date.now();
+    const path = location.pathname;
+    const scan = settings.enabled ? (pres || SITE.codeBlocks()) : [];
+    for (const pre of scan) {
+      if (SITE.blockLang(pre) !== 'dck-followups') continue;
+      const response = SITE.assistantResponse(pre);
+      if (!response || !pre.isConnected || followupBlocks.has(pre)) continue;
+      followupBlocks.set(pre, { pre, response, box: pre.closest('.md-code-block') || pre, path });
+    }
+    const generating = followupBlocks.size ? generatingResponse() : null;
+    const ready = new Map();
+    for (const [pre, block] of followupBlocks) {
+      if (!settings.enabled || !pre.isConnected || SITE.assistantResponse(pre) !== block.response || SITE.blockLang(pre) !== 'dck-followups' || path !== block.path) {
+        block.box.removeAttribute('data-dck-followups-src');
+        followupBlocks.delete(pre);
+        continue;
+      }
+      if (pre.textContent !== block.text) {
+        block.text = pre.textContent;
+        block.changed = now;
+        block.items = null;
+      }
+      const busy = generating?.contains(pre) || SITE.blockBusy(pre) || now - block.changed < VIS_SETTLE;
+      if (!busy && !block.items) block.items = parseFollowups(block.text);
+      block.box.toggleAttribute('data-dck-followups-src', !!(busy || block.items?.length));
+      if (busy || !block.items.length) continue;
+      const previous = ready.get(block.response);
+      if (!previous || (previous.pre.compareDocumentPosition(pre) & Node.DOCUMENT_POSITION_FOLLOWING)) ready.set(block.response, block);
+    }
+    if (settings.followupSuggestions === false) ready.clear();
+    for (const [response, card] of followupCards) {
+      if (ready.get(response) === card.block && card.items === card.block.items) continue;
+      card.el.remove();
+      followupCards.delete(response);
+    }
+    let nextMessages;
+    for (const [response, block] of ready) {
+      let card = followupCards.get(response);
+      if (!card) {
+        const key = JSON.stringify([SITE.responseIdentity(response, block.pre, path), block.items]);
+        // A matching next user bubble confirms an earlier click even after reload or virtualized redraw.
+        if (!nextMessages) {
+          const messages = SITE.chatMessages();
+          nextMessages = new Map(messages.map((message, i) => [message, messages[i + 1]]));
+        }
+        const next = nextMessages.get(response.closest('.ds-message'));
+        if (next && SITE.memoryUserMessages(next).some(({ text }) => block.items.includes(messageText(text)))) usedFollowups.add(key);
+        card = { key, path, block, items: block.items, el: h('div', { class: 'dck-followups', role: 'group', 'aria-label': 'Follow-up suggestions' }) };
+        for (const item of block.items) card.el.append(h('button', { type: 'button', class: 'dck-vbtn', onclick: () => submitFollowup(card, item) }, item));
+        followupCards.set(response, card);
+      }
+      if (response.lastElementChild !== card.el) response.append(card.el);
+    }
+    setFollowupButtons();
+  }
+  const scheduleFollowupScan = batchBlocks(syncFollowups);
+
   // ---------- Visuals: charts and widgets drawn inline from ```chart and ```viz code blocks ----------
   // The model is asked (see the built-in Visuals prompt) to put a chart spec or a small HTML widget in a code block
   // with the language chart or viz. When the block is finished it is hidden and a card is drawn right after it.
@@ -2503,7 +2651,7 @@
     if (st.kind === 'chart' && st.spec) {
       body.append(VIS.buildChart(document, st.spec).el);
     } else if (st.kind === 'viz') {
-      body.append(h('iframe', { sandbox: 'allow-scripts', referrerpolicy: 'no-referrer', title: 'Interactive visual', srcdoc: VIS.buildWidgetDocument(st.text, visTheme(vis.dark), 'full'), style: 'width:100%;height:100%;border:0;display:block;color-scheme:' + (vis.dark ? 'dark' : 'light') }));
+      body.append(h('iframe', { sandbox: VIS.WIDGET_SANDBOX, referrerpolicy: 'no-referrer', title: 'Interactive visual', srcdoc: VIS.buildWidgetDocument(st.text, visTheme(vis.dark)), style: 'width:100%;height:100%;border:0;display:block;color-scheme:' + (vis.dark ? 'dark' : 'light') }));
     }
     overlay.append(body);
     overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') overlay.remove(); });
@@ -2550,6 +2698,10 @@
         h('button', { type: 'button', class: 'dck-vbtn', onclick: () => downloadChart(st, 'png') }, 'PNG'),
         h('button', { type: 'button', class: 'dck-vbtn', onclick: () => downloadChart(st, 'svg') }, 'SVG'));
     }
+    if (st.kind === 'viz' && st.iframe) st.actions.append(h('button', {
+      type: 'button', class: 'dck-vbtn', 'aria-label': 'Download widget HTML', title: 'Download model-generated widget HTML',
+      onclick: () => saveFile('deepseek-widget.html', VIS.buildWidgetDownload(st.text, visTheme(vis.dark)), 'text/html;charset=utf-8'),
+    }, 'HTML'));
     if (st.kind !== 'ask' && (!st.error || st.rendered)) st.actions.append(h('button', { type: 'button', class: 'dck-vbtn', onclick: () => openVisFull(st) }, 'Full size'));
     st.actions.append(st.codeBtn);
   }
@@ -2670,10 +2822,10 @@
       st.spec = r.spec;
       st.body.append(VIS.buildChart(document, r.spec).el);
     } else {
-      const frame = h('iframe', { sandbox: 'allow-scripts', referrerpolicy: 'no-referrer', title: 'Interactive visual', class: 'dck-visframe', style: 'height:150px;color-scheme:' + (vis.dark ? 'dark' : 'light') });
+      const frame = h('iframe', { sandbox: VIS.WIDGET_SANDBOX, referrerpolicy: 'no-referrer', title: 'Interactive visual', class: 'dck-visframe', style: 'color-scheme:' + (vis.dark ? 'dark' : 'light') });
       frame.srcdoc = VIS.buildWidgetDocument(st.text, visTheme(vis.dark), st.id);
       st.iframe = frame;
-      st.body.append(frame);
+      st.body.append(h('div', { class: 'dck-visresize' }, frame));
     }
     renderVisStatus(st);
     fillVisActions(st);
@@ -2732,8 +2884,8 @@
     if (!d || typeof d !== 'object' || typeof d.type !== 'string' || !d.type.startsWith('DCK_VIS_')) return;
     const st = vis.list.find((x) => x.iframe && x.iframe.contentWindow === e.source && x.id === d.id);
     if (!st) return;
-    if (d.type === 'DCK_VIS_HEIGHT' && typeof d.height === 'number') {
-      st.iframe.style.height = Math.max(60, Math.min(900, Math.round(d.height))) + 'px';
+    if (d.type === 'DCK_VIS_HEIGHT' && Number.isFinite(d.height)) {
+      st.iframe.parentElement.style.setProperty('--dck-widget-height', Math.max(60, Math.min(900, Math.round(d.height))) + 'px');
     } else if (d.type === 'DCK_VIS_ERROR') {
       st.error = String(d.message || 'Script error').slice(0, 300);
       renderVisStatus(st);
@@ -2830,6 +2982,8 @@
     startObserver();
     syncAll();
     syncVisuals();
+    syncTables();
+    syncFollowups();
     setTimeout(() => { if (chartsOn()) runSandboxProbe(); }, 1500);
     initThinkTracker();
     scheduleThinkTimerScan();

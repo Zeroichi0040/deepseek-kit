@@ -14,13 +14,14 @@
     '- Lead with the answer. Yes/no questions open with yes or no; how-to questions with the method; analysis with the conclusion. Supporting detail follows only as far as it earns its place.',
     '- Calibrate length to the question, not the topic. A simple question gets one to three sentences; a complex one gets structure. Do not pad, and do not truncate substance.',
     '- If you are unsure, say so in one sentence, then give your best estimate, a confidence label (low/medium/high), and what would change it. Do not guess silently.',
-    '- Make a reasonable assumption and state it. Ask at most one short clarifying question, and only when a wrong assumption would likely make the answer materially wrong or useless; otherwise proceed.',
+    '- Make a reasonable assumption when you can. Ask a short clarifying question if a missing detail materially changes the answer, or gather related decisions together when several matter.',
     '- Work to completion. Deliver the finished result, not a plan for it, unless a plan was requested.',
     '- For opinion questions, give a clear view and brief reasoning; don\'t hide behind neutrality.',
     '- Before sending, check the output against the request: does it answer what was asked, at the requested depth, in the requested form?',
     '',
     '## Formatting',
     '- Plain prose is the default. Use lists for parallel items, tables for comparisons, headings for long structured answers.',
+    '- Before answering, consider the enabled inline tools. Use one when it makes a pattern easier to see, lets the user explore an idea, or helps them make several decisions.',
     '- Put code, commands, config, and file contents in fenced blocks with a language tag. Code should be complete and runnable as written unless a sketch was explicitly requested.',
     '- When a reply contains several files, make the first line of each file\'s block a comment with its path, e.g. // file: src/app.js, # file: main.py, <!-- file: index.html -->, /* file: style.css */. Skip this for JSON and other formats that cannot hold comments.',
     '- Reply in the language the user writes in. Keep identifiers and proper nouns in their original form.',
@@ -34,16 +35,35 @@
   ].join('\n');
 
   const VISUALS_PROMPT = [
-    'When a chart or an interactive demo would explain something better than text, put it in a fenced code block whose language is chart or viz. The chat draws it automatically, so do not also describe the code.',
+    'Use a chart when a numerical comparison, trend or distribution is easier to see than read. Use a widget when changing inputs helps the user explore a simulation, calculator or explanation. Consider these even when the user did not ask for a visual. Use plain Markdown for simple answers or exact lookups.',
+    'Emit the visual in a chart or viz fence. Add a takeaway if useful and let the card present the data or interaction.',
     '- chart: one JSON object: {"type":"bar|line|area|scatter|pie|donut","title":"...","subtitle":"one-line takeaway","labels":["Jan","Feb"],"series":[{"name":"Calls","values":[12,19]}],"xTitle":"","yTitle":"","unit":"","stacked":false}. For scatter, give series[].points as [[x,y],...] and no labels. Bars always start at zero, so use line or scatter for years and other values that sit far from zero. Use only numbers you were given or actually know; never invent data.',
     '- viz: one self-contained HTML snippet (HTML, CSS and JS together) for simulations, calculators and interactive diagrams. It runs in an isolated frame with no network: no external scripts, fonts, images or libraries. Ready-made classes: v-card, v-title, v-btn, v-btn-outline, v-row, v-control-group, v-label, v-stat; buttons, sliders, inputs and selects are already styled. Keep the background transparent so it reads on dark and light pages, never size anything with vh, and keep it simple.',
-    '- Use ordinary markdown for anything else, and do not make a visual when plain text answers the question.',
   ].join('\n');
 
   const ASK_PROMPT = [
-    'When you need the user to choose between options or answer a few short questions before you can go on, put them in a fenced code block whose language is ask. The chat turns it into a form the user can click, so do not also write the questions out.',
-    'Use one JSON object: {"questions":[{"question":"What kind of app?","type":"single","options":[{"label":"Web","recommended":true},"Desktop","Mobile"]},{"question":"Which features?","type":"multi","options":[{"label":"Login","description":"email and password"},"Dashboard"]},{"question":"Anything else?","type":"text"}]}. type is single (pick one), multi (pick several) or text (a free answer). Choice questions get an Other field automatically; add "other":false to remove it. When one option is clearly the better choice, list it first and add "recommended":true to it; mark at most one per question, and only with a real reason. Ask only what you need (usually 1 to 4 questions), keep options short, and use plain text for ordinary questions that need no choices.',
+    'When several requirements or preferences materially affect the result, group the necessary questions in one ask fence. A single question also fits if its choices are easier to compare in a form. Ask simple clarifications in prose and proceed with sensible defaults when you can.',
+    'Use {"questions":[{"question":"Which platform?","type":"single","options":[{"label":"Web","recommended":true},"Desktop"]},{"question":"Which features?","type":"multi","options":["Login","Dashboard"]},{"question":"What constraints apply?","type":"text"}]}. Use single for one choice, multi for several and text for a free answer. Options can have a description. Choice questions include Other unless "other":false. If one option has a clear advantage, put it first and mark only it "recommended":true. Keep options short and let the form present the questions.',
   ].join('\n');
+
+  const FOLLOWUP_PROMPT = 'When there is a useful next step, you may end with one dck-followups fence containing a JSON array of 1 to 3 short, distinct, actionable messages in the user’s language. Example: ["Compare the costs over five years","Show a worked example"]. Each item is sent as written. Omit the fence when there is no natural next step.';
+
+  function parseFollowups(source) {
+    if (typeof source !== 'string' || source.length > 4096) return [];
+    let items;
+    try { items = JSON.parse(source); } catch (_) { return []; }
+    if (!Array.isArray(items)) return [];
+    const suggestions = new Map();
+    for (const item of items) {
+      if (typeof item !== 'string' || /[\u0000-\u001f\u007f]/.test(item)) continue;
+      const text = item.trim().replace(/\s+/g, ' ');
+      const key = text.toLowerCase();
+      if (!text || text.length > 180 || text.startsWith(MARKER_START) || suggestions.has(key)) continue;
+      suggestions.set(key, text);
+      if (suggestions.size === 3) break;
+    }
+    return [...suggestions.values()];
+  }
 
   const DEFAULTS = {
     enabled: true,
@@ -77,6 +97,7 @@
     askEveryN: 5,
     listContinue: true, // Shift+Enter in a list in the message box continues it
     askAutoSend: true, // false = answers go into the message box for you to send; true = sent straight away
+    followupSuggestions: true,
   };
 
   const VARIABLES = [
@@ -417,6 +438,7 @@
     if (settings.askPrompt !== false) {
       list.push({ id: 'ask', name: 'Questions', text: askPromptText(settings), enabled: true, schedule: settings.askSchedule || 'first', everyN: settings.askEveryN || 5 });
     }
+    if (settings.followupSuggestions !== false) list.push({ name: 'Follow-up suggestions', text: FOLLOWUP_PROMPT, enabled: true, schedule: 'first' });
     if (settings.memoryEnabled) list.push({id:'automatic-memory-runtime',name:'Automatic memory',text:AUTO_MEMORY_PROMPT,enabled:true,schedule:'first'});
     (settings.prompts || []).forEach((p) => { if (p) list.push(p); });
     return list;
@@ -945,7 +967,7 @@
 
   const core = {
     XM_PATH, xmProposal, xmParseBatch, xmBatchIssues, xmReviewBatch, MEMORY_BATCH_LIMIT, xmReviewed, xmFind, memoryTitle, MEMORY_WARN_TOKENS, xmReviewChange, xmUndoChange, mergeMemoryEdits, AUTO_MEMORY_PROMPT,
-    looseJson, formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, validateBackup, tokens, selectMemories,
+    looseJson, formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, parseFollowups, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, validateBackup, tokens, selectMemories,
     scheduleDue, applyVariables, promptEntries, shouldInject, activePrompts, buildPrefix, estimateTokens, summarize,
     describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList, cleanSnippetName, filterSnippets,
     searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,

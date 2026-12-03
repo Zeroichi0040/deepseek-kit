@@ -397,6 +397,7 @@
   // Fetches and embedded resources are denied. The iframe sandbox blocks popups and navigation out of the frame,
   // but browsers still permit a document to navigate itself; CSP has no portable directive for that case.
   const CSP = "default-src 'none'; base-uri 'none'; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
+  const WIDGET_SANDBOX = 'allow-scripts';
 
   function widgetCss(t) {
     return ':root{--v-bg:transparent;--v-text:' + t.text + ';--v-muted:' + t.muted + ';--v-border:' + t.border + ';--v-surface:' + t.surface + ';--v-accent:' + t.accent + ';--v-radius:12px;color-scheme:' + (t.dark ? 'dark' : 'light') + '}' +
@@ -432,11 +433,20 @@
   function buildWidgetDocument(code, theme, id) {
     const body = String(code == null ? '' : code).trim();
     const head = '<meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="' + CSP + '"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<style>' + widgetCss(theme) + '</style>' + widgetScripts(id);
+      '<style>' + widgetCss(theme) + '</style>' + (id == null ? '' : widgetScripts(id));
     return '<!DOCTYPE html><html><head>' + head + '</head><body>' + body + '</body></html>';
   }
 
-  const api = { CHART_TYPES, parseChartSpec, niceScale, formatNum, buildChart, svgToString, buildWidgetDocument, CSP };
+  function buildWidgetDownload(code, theme) {
+    // The outer file stays inert. Escape the entire srcdoc so generated code cannot close the attribute.
+    const source = buildWidgetDocument(code, theme).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<title>DeepSeek Kit widget</title><style>html,body{margin:0;height:100%;color-scheme:' + (theme.dark ? 'dark' : 'light') + ';background:Canvas;color:CanvasText}' +
+      'body{display:flex;flex-direction:column;font:13px system-ui}header{padding:8px 12px;border-bottom:1px solid GrayText}iframe{flex:1;width:100%;min-height:0;border:0}</style></head>' +
+      '<body><header>Model-generated widget</header><iframe title="Interactive widget" sandbox="' + WIDGET_SANDBOX + '" referrerpolicy="no-referrer" srcdoc="' + source + '"></iframe></body></html>';
+  }
+
+  const api = { CHART_TYPES, parseChartSpec, niceScale, formatNum, buildChart, svgToString, buildWidgetDocument, buildWidgetDownload, WIDGET_SANDBOX, CSP };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.DCK_VIS = api;
 })();

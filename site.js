@@ -4,7 +4,40 @@
 (function () {
   'use strict';
 
-  const OURS = '#dck-drawer, #dck-picker, #dck-chips, #dck-zipchip, #dck-toast, #dck-fab, .dck-vis';
+  const OURS = '#dck-drawer, #dck-picker, #dck-chips, #dck-zipchip, #dck-toast, #dck-fab, .dck-vis, .dck-visfull, .dck-followups, .dck-table-actions, .dck-table-sort';
+  const RESPONSE = '.ds-message, [data-message-id], [data-message-author-role="assistant"], [data-message-role="assistant"], [data-role="assistant"]';
+
+  function assistantResponse(node) {
+    if (!node.closest('.ds-markdown') || node.closest(OURS + ', .dck-mdprev, .ds-think-content, .ds-message--user, .ds-user-message, [data-message-author-role="user"], [data-message-role="user"], [data-role="user"], [data-message-author-role="system"], [data-message-role="system"], [data-role="system"]')) return null;
+    return node.closest(RESPONSE);
+  }
+
+  function assistantTables(root = document) {
+    const tables = [...root.querySelectorAll('table')];
+    if (root.matches?.('table')) tables.unshift(root);
+    return tables.filter(table => assistantResponse(table) && !table.parentElement.closest('table'));
+  }
+
+  function affectedTables(records) {
+    const tables = new Set();
+    for (const record of records) {
+      if (record.type !== 'childList') continue;
+      const target = record.target;
+      if (target.closest(OURS)) continue;
+      const table = target.closest('table');
+      if (table && assistantResponse(table)) tables.add(table);
+      else for (const node of record.addedNodes) {
+        if (node.nodeType === 1 && !node.closest(OURS)) assistantTables(node).forEach(table => tables.add(table));
+      }
+    }
+    return [...tables];
+  }
+
+  // Keep actions outside the native scroll area when it contains just this table.
+  function tableAnchor(table) {
+    const scroll = table.closest('.ds-scroll-area');
+    return scroll && assistantResponse(scroll) && scroll.querySelectorAll('table').length === 1 ? scroll : table;
+  }
   // A reasoning ("Thought for N seconds") block is the element carrying this inline custom property.
   const BLOCK_SEL = '[style*="--collapsible-area-title-height"]';
 
@@ -67,7 +100,8 @@
   // supporting evidence for a send across the new-chat URL transition.
   function chatMessages(doc) {
     const d = doc || document;
-    return Array.from(d.querySelectorAll('.ds-message')).filter((m) => !m.closest(OURS) && !m.querySelector('textarea'));
+    return Array.from(d.querySelectorAll('.ds-message')).filter(m => !m.closest(OURS) &&
+      !Array.from(m.querySelectorAll('textarea')).some(textarea => !textarea.closest(OURS)));
   }
 
   const NOT_SEND = /attach|upload|file|mic|voice|record|search|think|reason|model|stop|cancel|clear|emoji/i;
@@ -311,14 +345,19 @@
   }
 
   // Use host identity when available, with a positional fallback for unkeyed markup.
-  function questionBlockKey(pre, path) {
-    const message = pre.closest('.ds-message, [data-message-id]');
-    const item = pre.closest('[data-virtual-list-item-key]');
-    const root = message || item || pre.ownerDocument;
+  function responseIdentity(message, node, path) {
+    const item = node.closest('[data-virtual-list-item-key]');
     const itemKey = item && item.getAttribute('data-virtual-list-item-key');
     const messageId = message && message.getAttribute('data-message-id');
-    const messageIndex = message ? Array.from((item || pre.ownerDocument).querySelectorAll('.ds-message, [data-message-id]')).indexOf(message) : -1;
-    return JSON.stringify([path, itemKey, messageId, messageId ? -1 : messageIndex, codeBlocks(root).indexOf(pre)]);
+    const messageIndex = message && !messageId ? Array.from((item || node.ownerDocument).querySelectorAll(RESPONSE)).indexOf(message) : -1;
+    return [path, itemKey, messageId, messageIndex];
+  }
+
+  function questionBlockKey(pre, path) {
+    const message = pre.closest(RESPONSE);
+    const item = pre.closest('[data-virtual-list-item-key]');
+    const root = message || item || pre.ownerDocument;
+    return JSON.stringify([...responseIdentity(message, pre, path), codeBlocks(root).indexOf(pre)]);
   }
 
   function userMessageText(node) {
@@ -340,8 +379,9 @@
   // Exclude assistant markdown and reasoning, and never match toolbar text as a user message.
   function memoryUserMessages(doc = document) {
     const sel = '.ds-message, .ds-message--user, .ds-user-message, .fbb737a4, [data-message-author-role="user"], [data-message-role="user"], [data-role="user"]';
-    const nodes = [...doc.querySelectorAll(sel)].filter(el => !el.closest(OURS + ', .ds-markdown, .ds-think-content, textarea') && !el.querySelector('textarea'));
-    return nodes.map(el => {
+    const nodes = [...doc.querySelectorAll(sel)];
+    if (doc.matches?.(sel)) nodes.unshift(doc);
+    return nodes.filter(el => !el.closest(OURS + ', .ds-markdown, .ds-think-content, textarea') && !el.querySelector('textarea')).map(el => {
       const explicit = el.matches('.ds-message--user, .ds-user-message, .fbb737a4, [data-message-author-role="user"], [data-message-role="user"], [data-role="user"]');
       const role = el.getAttribute('data-message-author-role') || el.getAttribute('data-message-role') || el.getAttribute('data-role');
       if (role === 'assistant' || role === 'system' || (!explicit && el.querySelector('.ds-markdown, .ds-think-content'))) return null;
@@ -351,7 +391,7 @@
       return { el, text: pieces.map(n=>n.nodeValue).join(''), fragments: pieces.map(n=>n.nodeValue) };
     }).filter(Boolean);
   }
-  const api = { questionBlockKey, userMessageText, memoryUserMessages, sendControl,
+  const api = { questionBlockKey, responseIdentity, assistantResponse, assistantTables, affectedTables, tableAnchor, userMessageText, memoryUserMessages, sendControl,
     BLOCK_SEL, oncePerFrame, textNodes, findByText, firstText, composer, chatMessages, sendButton, composerBox, toolbarPills,
     buttonAppearance, copyButton, codeBlocks, affectedCodeBlocks, blockBox, blockLang, blockBusy, reasoningBlocks, blockOfHeader, blockKey, blockIsOpen, blockLabel, blockLive, blockThoughtLength, probe,
   };

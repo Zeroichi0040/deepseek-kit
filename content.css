@@ -267,7 +267,8 @@ html[data-dck-fold] [style*="--collapsible-area-title-height"]:has(> .ds-think-c
 .dck-vbtn { border: 0; background: transparent; color: var(--v-muted); font: inherit; font-size: 12px; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
 .dck-vbtn:hover { background: rgba(128,128,128,.16); color: var(--v-text); }
 .dck-visbody { padding: 4px 16px 14px; }
-.dck-visframe { width: 100%; border: 0; display: block; background: transparent; }
+.dck-visresize { height: var(--dck-widget-height, 150px); min-height: 60px; max-height: 900px; padding-bottom: 10px; overflow: hidden; resize: vertical; }
+.dck-visframe { width: 100%; height: 100%; border: 0; display: block; background: transparent; }
 .dck-visph { display: flex; align-items: center; gap: 10px; min-height: 96px; color: var(--v-muted); font-size: 13px; }
 .dck-visph-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--v-c1); animation: dck-pulse 1.2s ease-in-out infinite; }
 @keyframes dck-pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
@@ -300,6 +301,20 @@ html[data-dck-fold] [style*="--collapsible-area-title-height"]:has(> .ds-think-c
 .dck-visfull .dck-vbtn { color: inherit; }
 .dck-visfull-body { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
 .dck-visfull-body .dck-chart { max-width: 1100px; margin: 0 auto; }
+
+/* Keep the native table layout, including DeepSeek's horizontal scroll area. */
+.dck-table-actions, .dck-followups { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 12px; color: inherit; }
+.dck-table-actions { justify-content: flex-end; }
+.dck-table-actions .dck-vbtn, .dck-followups .dck-vbtn { color: inherit; }
+.dck-table-sort { display: inline-grid; place-items: center; vertical-align: middle; margin-inline-start: 4px; padding: 0; width: 22px; height: 22px; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+.dck-table-sort::before { content: '↕'; opacity: .65; }
+th[aria-sort="ascending"] > .dck-table-sort::before { content: '↑'; opacity: 1; }
+th[aria-sort="descending"] > .dck-table-sort::before { content: '↓'; opacity: 1; }
+.dck-table-sort:hover { background: rgba(128,128,128,.16); }
+.dck-followups { gap: 6px; margin-top: 10px; }
+.dck-followups .dck-vbtn { max-width: 100%; padding: 4px 9px; border: 1px solid rgba(128,128,128,.35); border-radius: 12px; text-align: start; overflow-wrap: anywhere; }
+.dck-followups .dck-vbtn:disabled { opacity: .5; cursor: default; background: transparent; }
+[data-dck-followups-src] { display: none !important; }
 
 /* Markdown preview: replaces the source while open; the source block stays in the page, only hidden. */
 [data-dck-prev] > pre { display: none !important; }

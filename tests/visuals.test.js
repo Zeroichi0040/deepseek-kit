@@ -185,5 +185,16 @@ const spec = (o) => { const r = V.parseChartSpec(typeof o === 'string' ? o : JSO
   assert.strictEqual(pd.querySelectorAll('body').length, 1);
   assert.ok(pd.getElementById('p') && pd.body.classList.contains('x') && pd.documentElement.getAttribute('lang') === 'en', 'model document content and attributes are kept');
   ok('widget document: CSP cannot be displaced by hostile code');
+
+  const quoted = '<button class="v-btn" onclick="this.textContent=\'Done\'">A &amp; B</button><script>const text = `" > & <tag>`;</script>';
+  const download = new dom.window.DOMParser().parseFromString(V.buildWidgetDownload(quoted, theme), 'text/html');
+  const embedded = download.querySelector('iframe');
+  assert.strictEqual(embedded.getAttribute('sandbox'), 'allow-scripts');
+  assert.strictEqual(embedded.getAttribute('referrerpolicy'), 'no-referrer');
+  assert.strictEqual(embedded.getAttribute('srcdoc'), V.buildWidgetDocument(quoted, theme));
+  assert.strictEqual(download.querySelectorAll('script, button').length, 0, 'model code stays out of the outer document');
+  assert.ok(embedded.srcdoc.includes('.v-card{') && embedded.srcdoc.includes(V.CSP));
+  assert.ok(!embedded.srcdoc.includes('DCK_VIS_HEIGHT'), 'standalone file needs no extension messaging');
+  ok('widget download preserves the original code, Kit styles, and an isolated frame');
 }
 console.log('\nall visuals tests passed');
