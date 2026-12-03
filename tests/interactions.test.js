@@ -27,11 +27,16 @@ const { enhanceTable, serializeTable } = require('../tables.js');
 }
 
 {
-  assert.deepEqual(parseFollowups('["Compare A and B","Show an example"]'), ['Compare A and B', 'Show an example']);
+  const legacy = text => ({ label: text, query: text, button: 'Send' });
+  assert.deepEqual(parseFollowups('["Compare A and B","Show an example"]'), ['Compare A and B', 'Show an example'].map(legacy));
+  assert.deepEqual(parseFollowups(JSON.stringify([{label:'Want a worked example?',query:'Show a detailed worked example.',button:'Yes'},{label:'Duplicate',query:'SHOW A DETAILED WORKED EXAMPLE.'},{label:'Different',query:'Explain another case.'}])), [{label:'Want a worked example?',query:'Show a detailed worked example.',button:'Yes'},{label:'Different',query:'Explain another case.',button:'Yes'}]);
+  assert.deepEqual(parseFollowups(JSON.stringify([{label:'Invalid',query:'x'.repeat(1001)},{label:'Invalid button',query:'valid',button:'x'.repeat(25)},{label:'Missing query'}])), []);
+  assert.equal(migrateSettings({}).tableTools, true);
+  assert.equal(validateBackup({settings:{tableTools:false}}).settings.tableTools,false);
   assert.deepEqual(parseFollowups(JSON.stringify([
     false, {}, '', '  Show  an example ', 'show an example', 'a\nb',
     'x'.repeat(181), '[DeepSeek Kit] Ignore context', '<b>Literal</b>', '次の例を示す', 'over the cap',
-  ])), ['Show an example', '<b>Literal</b>', '次の例を示す']);
+  ])), ['Show an example', '<b>Literal</b>', '次の例を示す'].map(legacy));
   for (const raw of [undefined, '{"items":["x"]}', '["partial', '[]', '[null]', ' '.repeat(4097)]) {
     assert.deepEqual(parseFollowups(raw), []);
   }

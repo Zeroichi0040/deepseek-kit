@@ -238,7 +238,7 @@ async function smarterInteractions() {
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://chat.deepseek.com' });
     const send = fx('send-button.html');
     const stop = fx('stop-button.html');
-    const good = JSON.stringify(['Compare the prices', 'compare the prices', '<b>Show a worked example</b>']);
+    const good = JSON.stringify([{ label: 'Want to compare prices?', query: 'Compare the prices', button: 'Yes' }, 'compare the prices', '<b>Show a worked example</b>']);
     const tag = 'dck-followups';
     const row = (name, value) => `<tr><td>${name}</td><td>${value}</td></tr>`;
     const table = `<div class="ds-scroll-area" style="max-width:240px;overflow:auto"><table style="min-width:420px"><thead><tr><th>Label</th><th>Price</th></tr></thead><tbody>${row('Plan 10', '10')}${row('Plan 2', '-2')}${row('Alpha', '1,200')}</tbody></table></div>`;
@@ -278,7 +278,9 @@ async function smarterInteractions() {
     assert.equal(await reply.locator('.dck-table-actions').count(), 0);
     await p.locator('#action').evaluate((el, html) => { el.innerHTML = html; }, send);
     await currentChips.first().waitFor();
-    assert.deepEqual(await currentChips.allTextContents(), ['Compare the prices', '<b>Show a worked example</b>']);
+    assert.deepEqual(await currentChips.allTextContents(), ['Yes', 'Send']);
+    assert.deepEqual(await reply.locator('.dck-followup-label').allTextContents(), ['Want to compare prices?', '<b>Show a worked example</b>']);
+    assert.equal(await currentChips.first().getAttribute('title'), 'Compare the prices');
     assert.equal(await currentChips.locator('b').count(), 0);
     assert.ok(await reply.locator('.dck-vis[data-kind=ask]').isVisible());
     assert.equal(await reply.evaluate(el => el.lastElementChild.className), 'dck-followups');
@@ -297,7 +299,12 @@ async function smarterInteractions() {
     assert.equal(await composer.inputValue(), 'Keep my draft');
     assert.deepEqual(await p.evaluate(() => window.submitted), []);
     await composer.fill('');
-    await currentChips.first().evaluate(el => { el.click(); el.click(); el.nextElementSibling.click(); });
+    await p.locator('#composer').evaluate(el => { const file = document.createElement('div'); file.dataset.testid = 'attachment-preview'; file.textContent = 'draft.txt'; el.prepend(file); });
+    await currentChips.first().click();
+    assert.equal(await composer.inputValue(), '');
+    assert.deepEqual(await p.evaluate(() => window.submitted), []);
+    await p.locator('[data-testid=attachment-preview]').evaluate(el => el.remove());
+    await currentChips.first().evaluate(el => { el.click(); el.click(); el.closest('.dck-followup-row').nextElementSibling.querySelector('button').click(); });
     await p.waitForFunction(() => !document.querySelector('#composer textarea').value);
     const submitted = await p.evaluate(() => window.submitted);
     assert.equal(submitted.length, 1);
@@ -321,10 +328,15 @@ async function smarterInteractions() {
     await currentChips.first().click();
     assert.ok((await composer.inputValue()).endsWith('\n\nCalculate break-even'));
     assert.equal(await p.evaluate(() => window.submitted.length), 1, 'Visible mode stages due context for review');
+    await composer.fill('');
+    assert.ok(await currentChips.first().isEnabled(), 'abandoned context review does not consume the offer');
+    await currentChips.first().click();
+    assert.ok((await composer.inputValue()).endsWith('\n\nCalculate break-even'));
     await composer.press('Enter');
     await p.waitForFunction(() => window.submitted.length === 2);
     await p.waitForFunction(() => !document.querySelector('#composer textarea').value);
-    ok('follow-ups wait for streaming, protect drafts, follow context review, reject double activation and redraw on regeneration');
+    await p.waitForFunction(() => document.querySelector('[data-message-id=current] .dck-followups button')?.disabled);
+    ok('follow-ups wait for streaming, protect drafts and attachments, follow context review, reject double activation and redraw on regeneration');
 
     const native = reply.locator('table');
     const labels = () => native.locator('tbody tr td:first-child').allTextContents();
@@ -368,6 +380,12 @@ async function smarterInteractions() {
     await toggle(p, 'Follow-up suggestions');
     await currentChips.first().waitFor({ state: 'detached' });
     await historicalChip.waitFor({ state: 'detached' });
+    assert.ok(await reply.locator('#suggestion pre').isVisible(), 'disabled follow-ups leave their source visible');
+    await toggle(p, 'Markdown table tools');
+    await reply.locator('.dck-table-actions').waitFor({state:'detached'});
+    assert.deepEqual(await labels(), ['Plan 10', 'Plan 2', 'Alpha']);
+    await toggle(p, 'Markdown table tools');
+    await reply.locator('.dck-table-actions').waitFor();
     await other.close();
     await p.reload();
     await p.waitForSelector('#dck-fab');

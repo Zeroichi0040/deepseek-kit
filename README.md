@@ -4,7 +4,7 @@ A local-first toolkit for **DeepSeek Chat**. Add reusable prompts, lightweight m
 
 DeepSeek Kit is an independent, community-made browser extension. It is not affiliated with or endorsed by DeepSeek.
 
-> **Current version:** 0.24.0
+> **Current version:** 0.24.1
 >
 > **Compatibility:** Chrome and Chromium-based browsers (including Edge and Brave), Chrome 105+
 
@@ -18,7 +18,7 @@ DeepSeek Kit is an independent, community-made browser extension. It is not affi
 | **Context controls** | See what will be added to your next message, preview it, or insert it immediately. Choose whether inserted context stays visible for review or is hidden and sent automatically. |
 | **Code blocks** | Collapse long blocks (or every block), show line numbers, preview Markdown, and collect multiple code blocks into a ZIP. |
 | **Question forms** | Turn model-generated `ask` blocks into forms with single-choice, multiple-choice, and free-text questions. |
-| **Follow-up suggestions** | Send an optional model-suggested next message from a chip below its reply. |
+| **Follow-up suggestions** | Accept an optional next-step offer below the reply. |
 | **Tables** | Sort native Markdown tables, copy the visible rows, and download CSV. |
 | **Charts and widgets** | Render JSON charts as SVG, resize inline widgets, and download self-contained HTML. |
 | **Composer helpers** | Continue numbered and bulleted lists with Shift+Enter. Optionally fold DeepSeek's reasoning blocks. |
@@ -154,13 +154,15 @@ The built-in **Questions** prompt encourages forms when several related decision
 
 ## Follow-up suggestions
 
-DeepSeek can put up to three short next messages in a `dck-followups` fence containing a JSON array of strings. Kit displays suggestions beneath the finished answer. Clicking one sends the text shown on the chip through the normal composer. Kit leaves any draft intact. In Visible mode, due context still requires review before you send.
+DeepSeek can put one to three follow-up offers in a `dck-followups` fence. Each object has a `label` (visible offer), `query` (the full message to send), and optional `button` (defaults to Yes). Earlier arrays of strings still work. Kit prefers one useful next step and displays each offer as a separate row below the reply.
 
-Turn this off under **Settings → Messages → Follow-up suggestions**. Kit includes the instruction with first-message context. In an existing conversation, use **Insert now** to introduce it. Kit rebuilds chips from the conversation after a refresh and recognizes a matching next user message when that message is available in the page.
+Clicking a button sends its query through the normal composer; hovering over it reveals the query. Kit protects existing drafts and recognized pending file attachments. In Visible mode, due context still requires review before you send. A cancelled or failed send does not permanently consume the suggestion.
+
+Turn this off under **Settings → Messages → Follow-up suggestions**. Kit includes the instruction with first-message context. In an existing conversation, use **Insert now** to introduce it. When switched off, the original fenced source remains visible. Kit rebuilds follow-up rows from the conversation after a refresh and recognizes a matching next user message when that message is available in the page.
 
 ## Markdown tables
 
-Use a column's sort button to cycle through ascending, descending and original order. Sorting supports rectangular Markdown tables with a single header row. **Copy table** copies tab-separated cells and **CSV** downloads comma-separated cells, both in the current display order. Formula-like values are escaped for spreadsheets. Sorting resets when the page reloads or DeepSeek replaces the table.
+Use a column's sort button to cycle through ascending, descending and original order. Sorting supports rectangular Markdown tables with a single header row. **Copy table** copies tab-separated cells and **CSV** downloads comma-separated cells, both in the current display order. Formula-like values are escaped for spreadsheets. Sorting resets when the page reloads or DeepSeek replaces the table. Turn the controls off under **Settings → Messages → Markdown table tools** to restore the original table order and remove Kit's controls.
 
 ## Charts and interactive widgets
 

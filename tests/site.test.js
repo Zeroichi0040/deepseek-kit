@@ -30,6 +30,20 @@ const ok = (m) => console.log('ok  ' + m);
     assert.ok(p.composer && p.send && p.pills === 2, 'probe sees the box, send and 2 pills');
     ok('composer, toolbar pills and send button are found');
   }
+  // Attachments are scoped to the composer; an ordinary upload button or a history file is not a draft.
+  {
+    const { doc, SITE } = page('<main><div class="ds-message"><div data-file-id="old">old.txt</div></div><div id="box"><textarea></textarea><button aria-label="Attach file">+</button></div></main>');
+    const ta = doc.querySelector('textarea');
+    assert.strictEqual(SITE.hasComposerAttachments(ta), false);
+    const file = doc.createElement('div'); file.className = 'file-preview'; doc.querySelector('#box').append(file);
+    assert.strictEqual(SITE.hasComposerAttachments(ta), true);
+    file.remove();
+    const remove = doc.createElement('button'); remove.setAttribute('aria-label', 'Remove attachment'); doc.querySelector('#box').append(remove);
+    assert.strictEqual(SITE.hasComposerAttachments(ta), true);
+    remove.remove();
+    assert.strictEqual(SITE.hasComposerAttachments(ta), false);
+    ok('composer attachment previews are detected without treating history or the upload button as pending files');
+  }
   // a pill that is the only child of the box is not a toolbar pill
   {
     const { doc, SITE } = page('<div id="b"><span>Search</span></div>');
