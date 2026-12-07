@@ -2589,7 +2589,7 @@
         for (const item of block.items) {
           card.el.append(h('div', { class: 'dck-followup-row' },
             h('span', { class: 'dck-followup-label' }, item.label),
-            h('button', { type: 'button', class: 'dck-followup-button', 'aria-label': item.label, title: item.query, onclick: () => submitFollowup(card, item.query) }, item.button)));
+            h('button', { type: 'button', class: 'dck-followup-button', 'aria-label': item.label, title: item.button + '\n' + item.query, onclick: () => submitFollowup(card, item.query) }, h('span', { class: 'dck-followup-button-text' }, item.button))));
         }
         followupCards.set(response, card);
       }
