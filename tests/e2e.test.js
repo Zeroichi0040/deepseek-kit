@@ -291,14 +291,15 @@ async function smarterInteractions() {
       const row = button.parentElement.getBoundingClientRect();
       const lineHeight = parseFloat(style.lineHeight);
       const captionBox = label.getBoundingClientRect();
-      const buttonStyle = getComputedStyle(button);
-      const arrowStyle = getComputedStyle(button, '::before');
-      return { captionInset: captionBox.left - box.left, captionWidth: captionBox.width, arrowFixed: buttonStyle.justifyContent === 'flex-start' && arrowStyle.flexShrink === '0', width: box.width, height: box.height, nowrap: style.whiteSpace === 'nowrap', ellipsis: style.textOverflow === 'ellipsis', clipped: label.scrollWidth > label.clientWidth, singleLine: label.scrollHeight <= Math.ceil(lineHeight) + 1, contained: box.left >= row.left - 1 && box.right <= row.right + 1 };
+      const arrow = button.querySelector('.dck-followup-arrow');
+      const arrowBox = arrow.getBoundingClientRect();
+      return { arrowInset: arrowBox.left - box.left, arrowCenter: (arrowBox.top + arrowBox.bottom - box.top - box.bottom) / 2, arrowVisible: arrowBox.width > 0 && arrowBox.height > 0 && getComputedStyle(arrow, '::before').content !== 'none', arrowSeparate: arrowBox.right <= captionBox.left, captionInset: captionBox.left - box.left, captionWidth: captionBox.width, width: box.width, height: box.height, nowrap: style.whiteSpace === 'nowrap', ellipsis: style.textOverflow === 'ellipsis', clipped: label.scrollWidth > label.clientWidth, singleLine: label.scrollHeight <= Math.ceil(lineHeight) + 1, contained: box.left >= row.left - 1 && box.right <= row.right + 1 };
     }));
     const wide = await buttonLayout();
     assert.ok(wide.every(b => b.nowrap && b.ellipsis && b.singleLine && b.contained), 'button labels stay on one line');
     assert.ok(wide.every(b => b.width === wide[0].width && b.height === wide[0].height), 'button column stays aligned');
-    assert.ok(wide.every(b => b.arrowFixed && Math.abs(b.captionInset - wide[0].captionInset) < 1 && Math.abs(b.captionWidth - wide[0].captionWidth) < 1), 'arrow stays anchored and caption area is consistent regardless of caption length');
+    const alignedArrows = items => items.every(b => b.arrowVisible && b.arrowSeparate && Math.abs(b.arrowInset - 10) < 1 && Math.abs(b.arrowCenter) < 1);
+    assert.ok(alignedArrows(wide) && wide.every(b => Math.abs(b.captionInset - wide[0].captionInset) < 1 && Math.abs(b.captionWidth - wide[0].captionWidth) < 1), 'arrow stays anchored and caption area is consistent: ' + JSON.stringify(wide));
     assert.equal(wide[0].clipped, false, 'Continue fits at normal width');
     assert.equal(wide[1].clipped, false, 'legacy Send fits at normal width');
     assert.equal(wide[2].clipped, true, '100-word custom caption uses ellipsis');
@@ -306,7 +307,7 @@ async function smarterInteractions() {
     await followupCard.evaluate(el => { el.style.maxWidth = '180px'; });
     const narrow = await buttonLayout();
     assert.ok(narrow.every(b => b.nowrap && b.singleLine && b.contained && b.width <= 90), 'narrow rows keep buttons on one line without overflow');
-    assert.ok(narrow.every(b => b.arrowFixed && Math.abs(b.captionInset - wide[0].captionInset) < 1), 'arrow keeps its inset on narrow rows');
+    assert.ok(alignedArrows(narrow) && narrow.every(b => Math.abs(b.captionInset - wide[0].captionInset) < 1), 'arrow keeps its inset on narrow rows: ' + JSON.stringify(narrow));
     await followupCard.evaluate(el => { el.style.removeProperty('max-width'); });
     ok('follow-up button captions fit or truncate on a single line at normal and narrow widths');
     assert.ok(!(await reply.locator('#suggestion pre').isVisible()), 'long valid captions hide the source fence');

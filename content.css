@@ -315,9 +315,10 @@ th[aria-sort="descending"] > .dck-table-sort::before { content: '↓'; opacity: 
 .dck-followups[data-theme="light"] { --dck-followup-fg: #202124; --dck-followup-surface: #f0f1f3; --dck-followup-border: #dcdfe3; }
 .dck-followup-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
 .dck-followup-label { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--dck-followup-fg) !important; font-size: 14px; line-height: 1.5; }
-.dck-followup-button { box-sizing: border-box; flex: 0 0 112px; max-width: 50%; min-width: 0; min-height: 34px; display: inline-flex; align-items: center; justify-content: flex-start; padding: 6px 9px; border: 1px solid var(--dck-followup-border); border-radius: 18px; background: var(--dck-followup-surface); color: var(--dck-followup-fg) !important; font: inherit; font-size: 13px; line-height: 1.3; text-align: center; white-space: nowrap; overflow: hidden; cursor: pointer; }
-.dck-followup-button::before { content: '↳'; flex: none; margin-inline-end: 6px; opacity: .7; }
-.dck-followup-button-text { flex: 1 1 0; min-width: 0; text-align: center; white-space: nowrap; overflow-wrap: normal; word-break: normal; overflow: hidden; text-overflow: ellipsis; }
+.dck-followup-button { box-sizing: border-box; flex: 0 0 112px; max-width: 50%; min-width: 0; min-height: 34px; position: relative; display: block; padding: 6px 9px; padding-inline-start: 28px; border: 1px solid var(--dck-followup-border); border-radius: 18px; background: var(--dck-followup-surface); color: var(--dck-followup-fg) !important; font: inherit; font-size: 13px; line-height: 1.3; text-align: center; white-space: nowrap; overflow: hidden; cursor: pointer; }
+.dck-followup-arrow { position: absolute; inset-inline-start: 9px; top: 50%; transform: translateY(-50%); width: 12px; text-align: start; opacity: .7; pointer-events: none; }
+.dck-followup-arrow::before { content: '↳'; }
+.dck-followup-button-text { display: block; min-width: 0; text-align: center; white-space: nowrap; overflow-wrap: normal; word-break: normal; overflow: hidden; text-overflow: ellipsis; }
 .dck-followup-button:hover:not(:disabled) { filter: brightness(1.14); }
 .dck-followup-button:focus-visible { outline: 2px solid #4d6bfe; outline-offset: 2px; }
 .dck-followup-button:disabled { opacity: .5; cursor: default; }
