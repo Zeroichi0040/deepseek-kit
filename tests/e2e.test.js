@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const assert = require('assert');
+const { pathToFileURL } = require('node:url');
 let chromium;
 try { ({ chromium } = require('playwright')); } catch (e) { console.error('FAIL e2e: Playwright is not installed. Run `npm ci` first.'); process.exit(1); }
 
@@ -231,6 +232,160 @@ const WIDGET = '<div class="v-card"><div class="v-title">Counter</div><button id
 const BROKEN = '<div>x</div><script>throw new Error("boom")</script>';
 const visPage = (inner, bg) => `<body style="background:${bg || '#151517'};color:#eee;margin:0"><div style="width:700px;padding:20px">${inner}</div><div style="border-radius:20px;background:#2b2b2e;padding:16px;width:700px;margin:20px"><textarea style="width:100%"></textarea><div role="button" aria-label="Send"><svg></svg></div></div></body>`;
 
+async function smarterInteractions() {
+  const ctx = await launch(1000, 900);
+  try {
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://chat.deepseek.com' });
+    const send = fx('send-button.html');
+    const stop = fx('stop-button.html');
+    const good = JSON.stringify(['Compare the prices', 'compare the prices', '<b>Show a worked example</b>']);
+    const tag = 'dck-followups';
+    const row = (name, value) => `<tr><td>${name}</td><td>${value}</td></tr>`;
+    const table = `<div class="ds-scroll-area" style="max-width:240px;overflow:auto"><table style="min-width:420px"><thead><tr><th>Label</th><th>Price</th></tr></thead><tbody>${row('Plan 10', '10')}${row('Plan 2', '-2')}${row('Alpha', '1,200')}</tbody></table></div>`;
+    const ask = fence('ask', JSON.stringify({ questions: [{ question: 'How many people?', type: 'text' }] }));
+    const mock = `<body style="padding:16px;max-width:760px"><div id="history">
+      <div class="ds-message" data-message-id="bad"><div class="ds-markdown">${fence(tag, '{broken JSON')}</div></div>
+      <div class="ds-message" data-message-id="used"><div class="ds-markdown">${fence(tag, '["List the tradeoffs"]')}</div></div>
+      <div class="ds-message ds-message--user" data-message-author-role="user">List the tradeoffs</div>
+      <div class="ds-message" data-message-id="current"><div class="ds-markdown">${table}${ask}<div id="suggestion">${fence(tag, '["Compare', true)}</div><p>Final response text</p></div></div>
+      </div><div id="composer"><textarea style="width:100%"></textarea><div id="action">${stop}</div></div>
+      <script>
+        window.submitted = [];
+        const textarea = document.querySelector('textarea');
+        textarea.addEventListener('keydown', event => {
+          if (event.key !== 'Enter') return;
+          event.preventDefault();
+          const text = textarea.value;
+          window.submitted.push(text);
+          setTimeout(() => { textarea.value = ''; }, 400);
+        });
+      </script></body>`;
+    const p = await open(ctx, mock);
+    const reply = p.locator('[data-message-id=current]');
+    const currentChips = reply.locator('.dck-followups button');
+    const setReply = (html, busy) => p.evaluate(({ html, action }) => {
+      document.querySelector('#suggestion').innerHTML = html;
+      document.querySelector('#action').innerHTML = action;
+    }, { html, action: busy ? stop : send });
+    await p.locator('[data-message-id=used] .dck-followups button').waitFor();
+    assert.ok(await p.locator('[data-message-id=used] .dck-followups button').isDisabled());
+    assert.ok(await p.locator('[data-message-id=bad] pre').isVisible(), 'invalid protocol is left as a native block');
+    await reply.locator('.dck-vis[data-kind=ask] textarea').waitFor();
+    await setReply(fence(tag, good), true);
+    // Even fully parseable output remains inactive while the composer is still generating.
+    await p.waitForTimeout(850);
+    assert.equal(await currentChips.count(), 0);
+    assert.equal(await reply.locator('.dck-table-actions').count(), 0);
+    await p.locator('#action').evaluate((el, html) => { el.innerHTML = html; }, send);
+    await currentChips.first().waitFor();
+    assert.deepEqual(await currentChips.allTextContents(), ['Compare the prices', '<b>Show a worked example</b>']);
+    assert.equal(await currentChips.locator('b').count(), 0);
+    assert.ok(await reply.locator('.dck-vis[data-kind=ask]').isVisible());
+    assert.equal(await reply.evaluate(el => el.lastElementChild.className), 'dck-followups');
+
+    await p.locator('#dck-fab').click();
+    await p.getByRole('tab', { name: 'Prompts' }).click();
+    await p.getByRole('button', { name: 'Edit Default prompt' }).click();
+    await p.getByLabel('Prompt text').fill('Use this scheduled prompt.');
+    await p.locator('.dck-item-overlay select').selectOption('always');
+    await p.getByRole('button', { name: 'Save', exact: true }).click();
+    await close(p);
+
+    const composer = p.locator('#composer textarea');
+    await composer.fill('Keep my draft');
+    await currentChips.first().click();
+    assert.equal(await composer.inputValue(), 'Keep my draft');
+    assert.deepEqual(await p.evaluate(() => window.submitted), []);
+    await composer.fill('');
+    await currentChips.first().evaluate(el => { el.click(); el.click(); el.nextElementSibling.click(); });
+    await p.waitForFunction(() => !document.querySelector('#composer textarea').value);
+    const submitted = await p.evaluate(() => window.submitted);
+    assert.equal(submitted.length, 1);
+    assert.match(submitted[0], /Instructions \(Default\):\nUse this scheduled prompt\./);
+    assert.ok(submitted[0].endsWith('\n\nCompare the prices'));
+    await currentChips.first().waitFor();
+    assert.ok(await currentChips.first().isDisabled());
+    await setReply(fence(tag, good), false);
+    await currentChips.first().waitFor();
+    assert.ok(await currentChips.first().isDisabled(), 'remount preserves the send guard');
+
+    await setReply(fence(tag, '["Calculate break-even"', true), true);
+    await currentChips.first().waitFor({ state: 'detached' });
+    await setReply(fence(tag, '["Calculate break-even"]'), false);
+    await reply.getByRole('button', { name: 'Calculate break-even' }).waitFor();
+    assert.ok(await currentChips.first().isEnabled());
+    assert.equal(await reply.locator('.dck-followups').count(), 1);
+    await p.locator('#dck-fab').click();
+    await p.locator('#dck-drawer').getByRole('button', { name: 'Visible', exact: true }).click();
+    await close(p);
+    await currentChips.first().click();
+    assert.ok((await composer.inputValue()).endsWith('\n\nCalculate break-even'));
+    assert.equal(await p.evaluate(() => window.submitted.length), 1, 'Visible mode stages due context for review');
+    await composer.press('Enter');
+    await p.waitForFunction(() => window.submitted.length === 2);
+    await p.waitForFunction(() => !document.querySelector('#composer textarea').value);
+    ok('follow-ups wait for streaming, protect drafts, follow context review, reject double activation and redraw on regeneration');
+
+    const native = reply.locator('table');
+    const labels = () => native.locator('tbody tr td:first-child').allTextContents();
+    const price = native.getByRole('button', { name: 'Sort by Price' });
+    const name = native.getByRole('button', { name: 'Sort by Label' });
+    assert.deepEqual(await labels(), ['Plan 10', 'Plan 2', 'Alpha']);
+    await price.click();
+    assert.deepEqual(await labels(), ['Plan 2', 'Plan 10', 'Alpha']);
+    assert.equal(await price.locator('..').getAttribute('aria-sort'), 'ascending');
+    await reply.getByRole('button', { name: 'Copy table' }).click();
+    await p.locator('#dck-toast').filter({ hasText: 'Table copied' }).waitFor();
+    assert.equal(await p.evaluate(() => navigator.clipboard.readText()), 'Label\tPrice\nPlan 2\t-2\nPlan 10\t10\nAlpha\t1,200');
+    const [download] = await Promise.all([p.waitForEvent('download'), reply.getByRole('button', { name: 'Download table as CSV' }).click()]);
+    assert.equal(download.suggestedFilename(), 'table.csv');
+    assert.equal(fs.readFileSync(await download.path(), 'utf8'), '\ufeffLabel,Price\r\nPlan 2,-2\r\nPlan 10,10\r\nAlpha,"1,200"');
+    await price.click();
+    assert.deepEqual(await labels(), ['Alpha', 'Plan 10', 'Plan 2']);
+    await price.click();
+    assert.deepEqual(await labels(), ['Plan 10', 'Plan 2', 'Alpha']);
+    await name.focus();
+    await p.keyboard.press('Enter');
+    assert.deepEqual(await labels(), ['Alpha', 'Plan 2', 'Plan 10']);
+    await native.locator('tbody').evaluate((body, html) => { body.innerHTML = html; }, row('Updated', '3') + row('Another', '1'));
+    await p.waitForFunction(() => !document.querySelector('th[aria-sort]'));
+    await price.click();
+    assert.deepEqual(await labels(), ['Another', 'Updated']);
+    assert.equal(await reply.locator('.ds-scroll-area + .dck-table-actions').count(), 1);
+    assert.equal(await native.locator('.dck-table-sort').count(), 2);
+    assert.ok(await reply.locator('.ds-scroll-area').evaluate(el => {
+      el.scrollLeft = el.scrollWidth;
+      return el.scrollLeft > 0;
+    }), 'DeepSeek retains its horizontal scroll container');
+    ok('native table supports keyboard sorting, reset, clipboard, CSV and host replacement without duplicating controls');
+
+    const other = await ctx.newPage();
+    await other.goto(p.url());
+    const historicalChip = other.locator('[data-message-id=used] .dck-followups button');
+    await historicalChip.waitFor();
+    await p.bringToFront();
+    await settingsTab(p, 'Messages');
+    await toggle(p, 'Follow-up suggestions');
+    await currentChips.first().waitFor({ state: 'detached' });
+    await historicalChip.waitFor({ state: 'detached' });
+    await other.close();
+    await p.reload();
+    await p.waitForSelector('#dck-fab');
+    await setReply(fence(tag, good), false);
+    await settingsTab(p, 'Messages');
+    assert.equal(await p.getByRole('checkbox', { name: 'Follow-up suggestions' }).isChecked(), false);
+    assert.equal(await p.locator('.dck-followups').count(), 0);
+    await toggle(p, 'Follow-up suggestions');
+    await close(p);
+    await currentChips.first().waitFor();
+    assert.ok(await currentChips.first().isEnabled());
+    assert.ok(await p.locator('[data-message-id=used] .dck-followups button').isDisabled());
+    assert.deepEqual(await labels(), ['Plan 10', 'Plan 2', 'Alpha']);
+    assert.deepEqual(p.errs, []);
+    ok('follow-up setting persists across reload and existing responses rehydrate from native Markdown');
+  } finally { await ctx.close(); }
+}
+
 async function visuals() {
   const ctx = await launch(1000, 900);
   const p = await open(ctx, visPage(fence('chart', CHART) + '<p id="gap">between</p>' + fence('viz', WIDGET) + fence('viz', BROKEN)));
@@ -276,8 +431,40 @@ async function visuals() {
   const fl = p.frameLocator('.dck-vis[data-kind=viz] iframe').first();
   await fl.locator('#inc').click(); await fl.locator('#inc').click();
   assert.strictEqual(await fl.locator('#n').innerText(), '2', 'widget script runs');
-  await p.waitForFunction(() => parseInt(document.querySelector('.dck-vis[data-kind=viz] iframe').style.height, 10) > 250);
+  await p.waitForFunction(() => document.querySelector('.dck-vis[data-kind=viz] iframe').clientHeight > 250);
   ok('widget runs in the sandbox and sizes itself to its content');
+
+  const resizer = p.locator('.dck-visresize').first();
+  await resizer.scrollIntoViewIfNeeded();
+  const before = await resizer.boundingBox();
+  await p.mouse.move(before.x + before.width - 3, before.y + before.height - 3);
+  await p.mouse.down();
+  await p.mouse.move(before.x + before.width - 3, before.y + before.height - 73, { steps: 8 });
+  await p.mouse.up();
+  assert.ok((await resizer.boundingBox()).height < before.height - 50, 'dragging the resize handle changes widget height');
+  assert.equal(await fl.locator('#n').innerText(), '2', 'resizing preserves widget state');
+
+  const [widgetDownload] = await Promise.all([p.waitForEvent('download'), p.getByRole('button', { name: 'Download widget HTML' }).first().click()]);
+  assert.equal(widgetDownload.suggestedFilename(), 'deepseek-widget.html');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dck-widget-'));
+  const file = path.join(dir, widgetDownload.suggestedFilename());
+  const offline = await ctx.newPage();
+  try {
+    await widgetDownload.saveAs(file);
+    await offline.goto(pathToFileURL(file).href);
+    assert.equal(await offline.locator('iframe').getAttribute('sandbox'), 'allow-scripts');
+    assert.equal(await offline.locator('iframe').getAttribute('referrerpolicy'), 'no-referrer');
+    const view = offline.frameLocator('iframe');
+    await view.locator('#inc').click();
+    assert.equal(await view.locator('#n').innerText(), '1');
+    assert.equal(await view.locator('.v-card').evaluate(el => getComputedStyle(el).borderRadius), '12px');
+    const outside = offline.frames().find(f => f.parentFrame() === offline.mainFrame());
+    assert.equal(await outside.evaluate(() => {
+      try { return parent.document.title; } catch (_) { return 'isolated'; }
+    }), 'isolated');
+    assert.equal(await outside.evaluate(() => fetch('https://example.com/').then(() => 'reached', () => 'blocked')), 'blocked');
+  } finally { await offline.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  ok('widget resizes in place and its downloaded HTML works offline with Kit styles and iframe isolation');
 
   // The expanded view must preserve the exact same isolation settings.
   await p.locator('.dck-vis[data-kind=viz]').first().locator('.dck-vbtn:has-text("Full size")').click();
@@ -1176,14 +1363,18 @@ async function firstMessageMemory() {
   };
   const plain = (t, text, label) => assert.strictEqual(t, text, label + ': no context: ' + t);
 
-  // ----- set up: every built-in prompt off, so no prompt is ever due
+  // Set up automatic memory without any other instructions.
   const p0 = await open(ctx, PAGE, HOME);
   await p0.click('#dck-fab');
   for (const name of ['Default', 'Visuals', 'Questions']) await p0.locator('input[aria-label="Enable ' + name + ' prompt"]').evaluate((el) => el.click());
   await close(p0);
+  await settingsTab(p0, 'Messages');
+  await toggle(p0, 'Follow-up suggestions');
+  await close(p0);
   await waitStrip(p0, /Automatic memory/);
   const initial=await send(p0, 'plain', false, true);
   assert.ok(initial.includes('Instructions (Automatic memory):')&&!initial.includes('Memories:'),'empty memory still injects its protocol');
+  assert.doesNotMatch(initial, /dck-followups/);
 
   // ----- one First message note and one Always note
   await p0.click('#dck-fab');
@@ -1461,6 +1652,7 @@ async function collapseRecovery() {
 (async () => {
   try {
     await codeBlocks();
+    await smarterInteractions();
     await alwaysCollapse();
     await collapseRecovery();
     await lineNumbers();

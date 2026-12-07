@@ -78,6 +78,12 @@ const ok = (m) => console.log('ok  ' + m);
     assert.strictEqual(page('').SITE.composer(), null);
     ok('composer fallback without layout');
   }
+  {
+    const { doc, SITE } = page('<div class="ds-message" id="reply"><div class="dck-vis"><textarea></textarea></div></div>' +
+      '<div class="ds-message" id="edit"><textarea></textarea></div>');
+    assert.strictEqual(SITE.chatMessages(doc).map(message => message.id).join(','), 'reply');
+    ok('a Kit question form stays part of the reply while a native edit box is excluded');
+  }
   // send button choice
   {
     const mk = (inner) => { const p = page('<div id="bx"><textarea></textarea><div id="bar">' + inner + '</div></div>'); return { SITE: p.SITE, ta: p.doc.querySelector('textarea') }; };

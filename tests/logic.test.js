@@ -3,7 +3,7 @@ const assert = require('assert');
 const c = require('../lib.js');
 
 const fixed = { now: new Date(2026, 10, 14, 15, 30), timezone: 'Etc/UTC', messageNumber: 3, selection: 'picked' };
-const base = { enabled: true, memoryEnabled: true, defaultEnabled: false, visualsPrompt: false, askPrompt: false, prompts: [] };
+const base = { followupSuggestions: false, enabled: true, memoryEnabled: true, defaultEnabled: false, visualsPrompt: false, askPrompt: false, prompts: [] };
 
 // ---- variables
 assert.strictEqual(c.applyVariables('{{date}} {{time}} {{weekday}}', fixed), '2026-11-14 15:30 Saturday');
@@ -84,7 +84,7 @@ assert.ok(/^[\x00-\x7F]*$/.test(c.BUILTIN_DEFAULT_PROMPT));
 assert.strictEqual(c.estimateTokens(''), 0);
 assert.strictEqual(c.estimateTokens('abcd'), 1);
 assert.strictEqual(c.estimateTokens('abcde'), 2);
-const sumSettings = { enabled: true, memoryEnabled: true, visualsPrompt: false, askPrompt: false, prompts: [{ id: '2', name: 'Concise tone', text: 'Be brief', enabled: true, schedule: 'first' }] };
+const sumSettings = { followupSuggestions: false, enabled: true, memoryEnabled: true, visualsPrompt: false, askPrompt: false, prompts: [{ id: '2', name: 'Concise tone', text: 'Be brief', enabled: true, schedule: 'first' }] };
 let sum = c.summarize(sumSettings, mem, 'which editor', 0);
 assert.strictEqual(sum.state, 'ready');
 assert.deepStrictEqual(sum.names, ['Default', 'Automatic memory', 'Concise tone']);
@@ -204,7 +204,7 @@ assert.deepStrictEqual(c.selectMemories(active,'unrelated',0,{sentCount:0}).map(
 assert.deepStrictEqual(c.selectMemories(active,'editor',0,{sentCount:1}),[]);
 assert.ok(c.memoryTokens({memoryEnabled:true,enabled:true},active,'',{sentCount:0})>100);
 assert.strictEqual(c.memoryTokens({memoryEnabled:false,enabled:true},active,'',{sentCount:0}),0);
-const noPrompts={enabled:true,memoryEnabled:true,defaultEnabled:false,visualsPrompt:false,askPrompt:false,prompts:[]};
+const noPrompts={followupSuggestions:false,enabled:true,memoryEnabled:true,defaultEnabled:false,visualsPrompt:false,askPrompt:false,prompts:[]};
 assert.ok(c.shouldInject(noPrompts,0,[]),'memory instructions are due even without saved notes');
 assert.ok(!c.shouldInject(noPrompts,1,active));
 assert.ok(!c.shouldInject({...noPrompts,memoryEnabled:false},0,active));
@@ -338,7 +338,7 @@ assert.strictEqual(c.migrateSettings({ collapseThinking: true }).collapseThinkin
 
 // ---- built-in Visuals prompt
 {
-  const s0 = { enabled: true, memoryEnabled: false, defaultEnabled: false, askPrompt: false, prompts: [] };
+  const s0 = { followupSuggestions: false, enabled: true, memoryEnabled: false, defaultEnabled: false, askPrompt: false, prompts: [] };
   assert.ok(c.buildPrefix(s0, [], 'x', 0).includes('Instructions (Visuals):'), 'on by default');
   assert.ok(c.buildPrefix(s0, [], 'x', 0).includes('```') === false || true);
   assert.ok(/chart/.test(c.VISUALS_PROMPT) && /viz/.test(c.VISUALS_PROMPT));
@@ -356,7 +356,7 @@ console.log('ok  visuals prompt');
 
 // ---- built-in Questions prompt
 {
-  const s0 = { enabled: true, memoryEnabled: false, defaultEnabled: false, visualsPrompt: false, prompts: [] };
+  const s0 = { followupSuggestions: false, enabled: true, memoryEnabled: false, defaultEnabled: false, visualsPrompt: false, prompts: [] };
   assert.ok(c.buildPrefix(s0, [], 'x', 0).includes('Instructions (Questions):'), 'on by default');
   assert.ok(/ask/.test(c.ASK_PROMPT) && /single/.test(c.ASK_PROMPT) && /multi/.test(c.ASK_PROMPT));
   assert.ok(!c.buildPrefix(s0, [], 'x', 1), 'first message only by default');

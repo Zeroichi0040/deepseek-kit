@@ -5,7 +5,7 @@ const assert = require('assert');
 const ROOT = require('path').join(__dirname, '..');
 const read = (f) => fs.readFileSync(require('path').join(ROOT, f), 'utf8');
 const src = read('content.js');
-const site = read('site.js');
+const site = read('site.js') + '\n' + read('tables.js');
 const visSrc = read('visuals.js') + '\n' + read('markdown.js') + '\n' + read('ask.js');
 const lib = read('lib.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -292,7 +292,7 @@ async function boot(stored, memories) {
       },
     };
     const NO_INFO = {
-      Messages: ['Continue lists with Shift+Enter'],
+      Messages: ['Continue lists with Shift+Enter', 'Follow-up suggestions'],
       'Code blocks': ['Line numbers', 'Markdown preview', 'Lines before collapsing'],
       Visuals: ['Ask the model for visuals'],
     };

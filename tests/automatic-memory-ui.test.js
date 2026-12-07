@@ -2,7 +2,7 @@ const {JSDOM}=require('jsdom');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const read=f=>fs.readFileSync(path.join(__dirname,'..',f),'utf8');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const disk={dck_settings:{enabled:true,memoryEnabled:true,showInjected:true,defaultEnabled:false,visualsPrompt:false,askPrompt:false},dck_memories:[{id:'manual',key:'identity',value:'Sample user',importance:'first',category:'General',enabled:true}]};
+const disk={dck_settings:{enabled:true,memoryEnabled:true,showInjected:true,defaultEnabled:false,visualsPrompt:false,askPrompt:false,followupSuggestions:false},dck_memories:[{id:'manual',key:'identity',value:'Sample user',importance:'first',category:'General',enabled:true}]};
 async function boot(){
   const dom=new JSDOM('<!doctype html><body><div id="composer"><textarea></textarea><button type="submit" aria-label="Send"><svg></svg></button></div></body>',{url:'https://chat.deepseek.com/a/chat/s/test',runScripts:'outside-only',pretendToBeVisual:true});
   const w=dom.window;let tail=Promise.resolve();
@@ -14,7 +14,7 @@ async function boot(){
   Object.defineProperty(w.navigator,'locks',{value:{request:(name,fn)=>{const r=tail.then(fn);tail=r.catch(()=>{});return r;}}});
   w.chrome={runtime:{getManifest:()=>({version:'0.22.0'})},storage:{local:{get:(keys,cb)=>cb(JSON.parse(JSON.stringify(disk))),set:(o,cb)=>{Object.assign(disk,JSON.parse(JSON.stringify(o)));if(cb)cb();}}}};
   w.confirm=()=>true;
-  for(const f of ['lib.js','site.js','visuals.js','markdown.js','ask.js','content.js'])w.eval(read(f));
+  for(const f of ['lib.js','site.js','tables.js','visuals.js','markdown.js','ask.js','content.js'])w.eval(read(f));
   await sleep(70);
   const d=w.document,drawer=d.querySelector('#dck-drawer'),composer=d.querySelector('#composer');
   [...drawer.querySelectorAll('[role=tab]')].find(n=>n.textContent.startsWith('Memory')).click();
