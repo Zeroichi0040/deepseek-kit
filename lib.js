@@ -64,9 +64,10 @@
       if (!legacy && (!item || typeof item !== 'object' || Array.isArray(item))) continue;
       const label = clean(legacy ? item : item.label, 180);
       const query = legacy ? label : clean(item.query, 1000, true);
-      const button = legacy ? 'Send' : item.button === undefined ? 'Yes' : clean(item.button, 24);
+      // The whole fence is already bounded; optional captions must not invalidate a useful offer.
+      const button = legacy ? 'Send' : clean(item.button, 8192) || 'Yes';
       const key = query.replace(/\s+/g, ' ').toLowerCase();
-      if (!label || !query || !button || label.startsWith(MARKER_START) || query.startsWith(MARKER_START) || suggestions.has(key)) continue;
+      if (!label || !query || label.startsWith(MARKER_START) || query.startsWith(MARKER_START) || suggestions.has(key)) continue;
       suggestions.set(key, { label, query, button });
       if (suggestions.size === 3) break;
     }

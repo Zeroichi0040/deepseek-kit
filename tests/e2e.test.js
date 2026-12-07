@@ -238,7 +238,8 @@ async function smarterInteractions() {
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://chat.deepseek.com' });
     const send = fx('send-button.html');
     const stop = fx('stop-button.html');
-    const good = JSON.stringify([{ label: 'Want to compare prices?', query: 'Compare the prices', button: 'Continue' }, 'compare the prices', '<b>Show a worked example</b>', { label: 'Explore alternatives?', query: 'Compare other options', button: 'Show more alternatives' }]);
+    const longCaption = Array.from({ length: 100 }, (_, i) => 'and' + (i + 1)).join(' ');
+    const good = JSON.stringify([{ label: 'Want to compare prices?', query: 'Compare the prices', button: 'Continue' }, 'compare the prices', '<b>Show a worked example</b>', { label: 'Explore alternatives?', query: 'Compare other options', button: longCaption }]);
     const tag = 'dck-followups';
     const row = (name, value) => `<tr><td>${name}</td><td>${value}</td></tr>`;
     const table = `<div class="ds-scroll-area" style="max-width:240px;overflow:auto"><table style="min-width:420px"><thead><tr><th>Label</th><th>Price</th></tr></thead><tbody>${row('Plan 10', '10')}${row('Plan 2', '-2')}${row('Alpha', '1,200')}</tbody></table></div>`;
@@ -279,10 +280,10 @@ async function smarterInteractions() {
     assert.equal(await reply.locator('.dck-table-actions').count(), 0);
     await p.locator('#action').evaluate((el, html) => { el.innerHTML = html; }, send);
     await currentChips.first().waitFor();
-    assert.deepEqual(await currentChips.allTextContents(), ['Continue', 'Send', 'Show more alternatives']);
+    assert.deepEqual(await currentChips.allTextContents(), ['Continue', 'Send', longCaption]);
     assert.deepEqual(await reply.locator('.dck-followup-label').allTextContents(), ['Want to compare prices?', '<b>Show a worked example</b>', 'Explore alternatives?']);
     assert.equal(await currentChips.first().getAttribute('title'), 'Continue\nCompare the prices');
-    assert.equal(await currentChips.last().getAttribute('title'), 'Show more alternatives\nCompare other options');
+    assert.equal(await currentChips.last().getAttribute('title'), longCaption + '\nCompare other options');
     const buttonLayout = () => currentChips.evaluateAll(buttons => buttons.map(button => {
       const label = button.querySelector('.dck-followup-button-text');
       const style = getComputedStyle(label);
@@ -296,13 +297,14 @@ async function smarterInteractions() {
     assert.ok(wide.every(b => b.width === wide[0].width && b.height === wide[0].height), 'button column stays aligned');
     assert.equal(wide[0].clipped, false, 'Continue fits at normal width');
     assert.equal(wide[1].clipped, false, 'legacy Send fits at normal width');
-    assert.equal(wide[2].clipped, true, 'long custom caption uses ellipsis');
+    assert.equal(wide[2].clipped, true, '100-word custom caption uses ellipsis');
     const followupCard = reply.locator('.dck-followups');
     await followupCard.evaluate(el => { el.style.maxWidth = '180px'; });
     const narrow = await buttonLayout();
     assert.ok(narrow.every(b => b.nowrap && b.singleLine && b.contained && b.width <= 90), 'narrow rows keep buttons on one line without overflow');
     await followupCard.evaluate(el => { el.style.removeProperty('max-width'); });
     ok('follow-up button captions fit or truncate on a single line at normal and narrow widths');
+    assert.ok(!(await reply.locator('#suggestion pre').isVisible()), 'long valid captions hide the source fence');
     assert.equal(await currentChips.locator('b').count(), 0);
     assert.ok(await reply.locator('.dck-vis[data-kind=ask]').isVisible());
     assert.equal(await reply.evaluate(el => el.lastElementChild.className), 'dck-followups');
