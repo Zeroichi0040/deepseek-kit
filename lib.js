@@ -46,20 +46,28 @@
     'Use {"questions":[{"question":"Which platform?","type":"single","options":[{"label":"Web","recommended":true},"Desktop"]},{"question":"Which features?","type":"multi","options":["Login","Dashboard"]},{"question":"What constraints apply?","type":"text"}]}. Use single for one choice, multi for several and text for a free answer. Options can have a description. Choice questions include Other unless "other":false. If one option has a clear advantage, put it first and mark only it "recommended":true. Keep options short and let the form present the questions.',
   ].join('\n');
 
-  const FOLLOWUP_PROMPT = 'When there is a useful next step, you may end with one dck-followups fence containing a JSON array of 1 to 3 short, distinct, actionable messages in the user’s language. Example: ["Compare the costs over five years","Show a worked example"]. Each item is sent as written. Omit the fence when there is no natural next step.';
+  const FOLLOWUP_PROMPT = 'Offer a follow-up only when it helps the user take a concrete next step. Prefer one meaningful offer; use at most three distinct offers. End with a dck-followups fence containing a JSON array of objects: [{"label":"Want a worked example?","query":"Show a worked example of the calculation above.","button":"Yes"}]. label is the visible offer; query is the complete message sent if clicked; button is optional (default Yes). Keep labels and buttons short, use the user’s language, and do not repeat the offer in prose. Omit the fence when no useful next step exists.';
 
   function parseFollowups(source) {
-    if (typeof source !== 'string' || source.length > 4096) return [];
+    if (typeof source !== 'string' || source.length > 8192) return [];
     let items;
     try { items = JSON.parse(source); } catch (_) { return []; }
     if (!Array.isArray(items)) return [];
+    const clean = (value, max, preserve = false) => {
+      if (typeof value !== 'string' || /[\u0000-\u001f\u007f]/.test(value)) return '';
+      const text = preserve ? value.trim() : value.trim().replace(/\s+/g, ' ');
+      return text && text.length <= max ? text : '';
+    };
     const suggestions = new Map();
     for (const item of items) {
-      if (typeof item !== 'string' || /[\u0000-\u001f\u007f]/.test(item)) continue;
-      const text = item.trim().replace(/\s+/g, ' ');
-      const key = text.toLowerCase();
-      if (!text || text.length > 180 || text.startsWith(MARKER_START) || suggestions.has(key)) continue;
-      suggestions.set(key, text);
+      const legacy = typeof item === 'string';
+      if (!legacy && (!item || typeof item !== 'object' || Array.isArray(item))) continue;
+      const label = clean(legacy ? item : item.label, 180);
+      const query = legacy ? label : clean(item.query, 1000, true);
+      const button = legacy ? 'Send' : item.button === undefined ? 'Yes' : clean(item.button, 24);
+      const key = query.replace(/\s+/g, ' ').toLowerCase();
+      if (!label || !query || !button || label.startsWith(MARKER_START) || query.startsWith(MARKER_START) || suggestions.has(key)) continue;
+      suggestions.set(key, { label, query, button });
       if (suggestions.size === 3) break;
     }
     return [...suggestions.values()];
@@ -98,6 +106,7 @@
     listContinue: true, // Shift+Enter in a list in the message box continues it
     askAutoSend: true, // false = answers go into the message box for you to send; true = sent straight away
     followupSuggestions: true,
+    tableTools: true,
   };
 
   const VARIABLES = [

@@ -178,6 +178,21 @@
     return best;
   }
 
+  // Inspect the composer and nearby attachment previews, never the chat history.
+  // DeepSeek may keep files in React state after resetting its native file input.
+  function hasComposerAttachments(el) {
+    if (!el) return false;
+    const preview = '[data-file-id], [data-attachment-id], [data-testid*="attachment-preview" i], [data-testid*="file-preview" i], [data-testid*="file-card" i], [class*="attachment-preview" i], [class*="attachment-card" i], [class*="attachment-item" i], [class*="file-preview" i], [class*="file-card" i], [class*="file-item" i], [class*="upload-item" i]';
+    let node = el.parentElement;
+    for (let i = 0; i < 6 && node && node !== el.ownerDocument.body; i++, node = node.parentElement) {
+      if (node.querySelector('.ds-message, [data-message-id], [data-message-author-role], [data-message-role]')) break;
+      if ([...node.querySelectorAll('input[type="file"]')].some(input => !input.closest(OURS) && input.files?.length)) return true;
+      if ([...node.querySelectorAll(preview)].some(item => !item.closest(OURS) && !item.hidden && item.getAttribute('aria-hidden') !== 'true')) return true;
+      if ([...node.querySelectorAll('button, [role="button"]')].some(button => !button.closest(OURS) && /(?:remove|delete|cancel|clear).*(?:file|attachment|upload)|(?:file|attachment|upload).*(?:remove|delete|cancel|clear)/i.test(nameOf(button)))) return true;
+    }
+    return false;
+  }
+
   // The toolbar pills (DeepThink, Search) inside the box, in order.
   function toolbarPills(box) {
     if (!box) return [];
@@ -391,7 +406,7 @@
       return { el, text: pieces.map(n=>n.nodeValue).join(''), fragments: pieces.map(n=>n.nodeValue) };
     }).filter(Boolean);
   }
-  const api = { questionBlockKey, responseIdentity, assistantResponse, assistantTables, affectedTables, tableAnchor, userMessageText, memoryUserMessages, sendControl,
+  const api = { questionBlockKey, responseIdentity, assistantResponse, assistantTables, affectedTables, tableAnchor, hasComposerAttachments, userMessageText, memoryUserMessages, sendControl,
     BLOCK_SEL, oncePerFrame, textNodes, findByText, firstText, composer, chatMessages, sendButton, composerBox, toolbarPills,
     buttonAppearance, copyButton, codeBlocks, affectedCodeBlocks, blockBox, blockLang, blockBusy, reasoningBlocks, blockOfHeader, blockKey, blockIsOpen, blockLabel, blockLive, blockThoughtLength, probe,
   };

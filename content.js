@@ -471,6 +471,11 @@
       askMarkSent(entry.key, entry.answers);
     });
     if (confirmAnswers && r.askEntries.length) logEvent('Question submissions confirmed: ' + r.askEntries.length);
+    if (confirmAnswers && r.followup) {
+      usedFollowups.add(r.followup.key);
+      if (stagedFollowup === r.followup) stagedFollowup = null;
+      setFollowupButtons();
+    }
     if(confirmAnswers&&r.xm)xmArm(r.xm,destination);
     if (!r.countEnabled) return;
     if (destination) addCount(destination, 1, true);
@@ -517,9 +522,10 @@
       finishSend(r, true, undefined, false); // a superseded attempt is not proof of submitted answers
     }
     const askEntries = [...askPending.values()].filter(entry => entry.path === path && entry.el === el && text.includes(entry.text));
-    if (!countEnabled && !askEntries.length) return;
+    const followup = stagedFollowup && stagedFollowup.el === el && stagedFollowup.path === path && messageText(text) === messageText(stagedFollowup.query) ? stagedFollowup : null;
+    if (!countEnabled && !askEntries.length && !followup) return;
     const xm=xmTrackSend(text,path);
-    sends.add({ el, path, text, countEnabled, askEntries, xm, t0: Date.now(), messages: new Set(path === '/' ? SITE.chatMessages() : []) });
+    sends.add({ el, path, text, countEnabled, askEntries, xm, followup, t0: Date.now(), messages: new Set(path === '/' ? SITE.chatMessages() : []) });
     logEvent('Send awaiting confirmation (' + askEntries.length + ' pending question form(s))');
     if (!sendTimer) sendTimer = setInterval(checkSends, 100);
   }
@@ -886,7 +892,7 @@
           if (settings.enabled) scheduleFollowupScan(dirty);
         }
       }
-      if (settings.enabled) {
+      if (settings.enabled && settings.tableTools !== false) {
         const tables = SITE.affectedTables(records);
         if (tables.length) scheduleTableScan(tables);
       }
@@ -1862,7 +1868,7 @@
   function renderSettings(body) {
     const onCount = (list) => list.filter(Boolean).length + ' of ' + list.length + ' on';
     body.append(group('Chat Behavior'));
-    body.append(accordion('messages', 'Messages', onCount([settings.autoInsertOnEnter, settings.showSummary, settings.showChips, !!settings.collapseThinking, !!settings.listContinue, !!settings.askAutoSend, settings.followupSuggestions !== false]), (box) => {
+    body.append(accordion('messages', 'Messages', onCount([settings.autoInsertOnEnter, settings.showSummary, settings.showChips, !!settings.collapseThinking, !!settings.listContinue, !!settings.askAutoSend, settings.followupSuggestions !== false, settings.tableTools !== false]), (box) => {
       box.append(settingRow('Continue lists with Shift+Enter', null, !!settings.listContinue, (v) => { settings.listContinue = v; commit(); }));
       box.append(settingRow('Insert context on Enter', 'When enabled, Kit automatically adds scheduled prompts and eligible memory to your message when you send it. When disabled, use Insert now to add context manually.', settings.autoInsertOnEnter, (v) => { settings.autoInsertOnEnter = v; commit(); }));
       box.append(settingRow('Next-message summary', 'Shows which prompts and memories are scheduled to be included in your next message. This is not a summary of your conversation.', settings.showSummary, (v) => { settings.showSummary = v; commit(); }));
@@ -1874,6 +1880,9 @@
       }));
       box.append(settingRow('Follow-up suggestions', null, settings.followupSuggestions !== false, (v) => {
         settings.followupSuggestions = v; commit();
+      }));
+      box.append(settingRow('Markdown table tools', null, settings.tableTools !== false, (v) => {
+        settings.tableTools = v; commit();
       }));
       box.append(h('div', { class: 'dck-setrow' },
         h('div', { class: 'dck-grow' }, h('div', { class: 'dck-name' }, 'Kit button position'), h('div', { class: 'dck-sub' }, 'Drag the button to move it; it docks to the nearest side')),
@@ -2453,14 +2462,14 @@
 
   function syncTables(tables = null) {
     for (const [table, controls] of tableControls) {
-      if (settings.enabled && table.isConnected && SITE.assistantResponse(table)) continue;
+      if (settings.enabled && settings.tableTools !== false && table.isConnected && SITE.assistantResponse(table)) continue;
       controls.remove();
       tableControls.delete(table);
     }
-    const generating = settings.enabled ? generatingResponse() : null;
+    const generating = settings.enabled && settings.tableTools !== false ? generatingResponse() : null;
     if (tableGeneration !== generating) tables = null;
     tableGeneration = generating;
-    if (!settings.enabled) return;
+    if (!settings.enabled || settings.tableTools === false) return;
     for (const table of tables || SITE.assistantTables()) {
       if (!table.isConnected || !SITE.assistantResponse(table)) continue;
       let controls = tableControls.get(table);
@@ -2490,6 +2499,11 @@
   const followupCards = new Map();
   const usedFollowups = new Set();
   let followupPending = false;
+  let stagedFollowup = null;
+
+  document.addEventListener('input', (e) => {
+    if (stagedFollowup && e.target === stagedFollowup.el && messageText(e.target.value) !== messageText(stagedFollowup.query)) stagedFollowup = null;
+  }, true);
 
   async function submitFollowup(card, text) {
     if (!settings.enabled || settings.followupSuggestions === false || followupPending || usedFollowups.has(card.key) ||
@@ -2499,13 +2513,18 @@
     if (!el || el.disabled || el.readOnly) { toast('Message box unavailable'); return; }
     if (SITE.sendControl(el, true).state === 'stop') { toast('Wait for DeepSeek to finish'); return; }
     if (el.value.trim()) { toast('Finish your draft before sending a suggestion'); return; }
+    if (SITE.hasComposerAttachments(el)) { toast('Remove or send your attachments before using a suggestion'); return; }
     followupPending = true;
     setFollowupButtons();
     try {
       setNativeValue(el, text);
+      stagedFollowup = { key: card.key, path: card.path, el, query: text };
       el.focus();
       const result = await sendWithConfirmation(el, { reviewOnContext: true });
-      if (result !== 'cancelled') usedFollowups.add(card.key);
+      if (result === 'sent') {
+        usedFollowups.add(card.key);
+        if (stagedFollowup?.key === card.key) stagedFollowup = null;
+      }
       if (result === 'review') toast('Context added - review it, then send');
       else if (result === 'unconfirmed') toast('Send not confirmed - check the chat before retrying');
       else if (result !== 'sent' && result !== 'cancelled') toast('Could not send automatically - your suggestion is in the message box');
@@ -2518,14 +2537,16 @@
   function setFollowupButtons() {
     for (const card of followupCards.values()) {
       const disabled = followupPending || usedFollowups.has(card.key);
-      for (const button of card.el.children) if (button.disabled !== disabled) button.disabled = disabled;
+      for (const button of card.el.querySelectorAll('button')) if (button.disabled !== disabled) button.disabled = disabled;
     }
   }
 
   function syncFollowups(pres = null) {
     const now = Date.now();
     const path = location.pathname;
-    const scan = settings.enabled ? (pres || SITE.codeBlocks()) : [];
+    const on = settings.enabled && settings.followupSuggestions !== false;
+    if (stagedFollowup && (stagedFollowup.path !== path || !stagedFollowup.el.isConnected)) stagedFollowup = null;
+    const scan = on ? (pres || SITE.codeBlocks()) : [];
     for (const pre of scan) {
       if (SITE.blockLang(pre) !== 'dck-followups') continue;
       const response = SITE.assistantResponse(pre);
@@ -2535,7 +2556,7 @@
     const generating = followupBlocks.size ? generatingResponse() : null;
     const ready = new Map();
     for (const [pre, block] of followupBlocks) {
-      if (!settings.enabled || !pre.isConnected || SITE.assistantResponse(pre) !== block.response || SITE.blockLang(pre) !== 'dck-followups' || path !== block.path) {
+      if (!on || !pre.isConnected || SITE.assistantResponse(pre) !== block.response || SITE.blockLang(pre) !== 'dck-followups' || path !== block.path) {
         block.box.removeAttribute('data-dck-followups-src');
         followupBlocks.delete(pre);
         continue;
@@ -2559,21 +2580,29 @@
       followupCards.delete(response);
     }
     let nextMessages;
+    const theme = ready.size && pageIsDark() ? 'dark' : 'light';
     for (const [response, block] of ready) {
       let card = followupCards.get(response);
       if (!card) {
         const key = JSON.stringify([SITE.responseIdentity(response, block.pre, path), block.items]);
-        // A matching next user bubble confirms an earlier click even after reload or virtualized redraw.
+        card = { key, path, block, items: block.items, el: h('div', { class: 'dck-followups', role: 'group', 'aria-label': 'Follow-up suggestions' }) };
+        for (const item of block.items) {
+          card.el.append(h('div', { class: 'dck-followup-row' },
+            h('span', { class: 'dck-followup-label' }, item.label),
+            h('button', { type: 'button', class: 'dck-followup-button', 'aria-label': item.label, title: item.query, onclick: () => submitFollowup(card, item.query) }, item.button)));
+        }
+        followupCards.set(response, card);
+      }
+      // Also check existing cards: a slow send can be confirmed by a later user bubble.
+      if (!usedFollowups.has(card.key)) {
         if (!nextMessages) {
           const messages = SITE.chatMessages();
           nextMessages = new Map(messages.map((message, i) => [message, messages[i + 1]]));
         }
         const next = nextMessages.get(response.closest('.ds-message'));
-        if (next && SITE.memoryUserMessages(next).some(({ text }) => block.items.includes(messageText(text)))) usedFollowups.add(key);
-        card = { key, path, block, items: block.items, el: h('div', { class: 'dck-followups', role: 'group', 'aria-label': 'Follow-up suggestions' }) };
-        for (const item of block.items) card.el.append(h('button', { type: 'button', class: 'dck-vbtn', onclick: () => submitFollowup(card, item) }, item));
-        followupCards.set(response, card);
+        if (next && SITE.memoryUserMessages(next).some(({ text }) => block.items.some(item => messageText(item.query) === messageText(text)))) usedFollowups.add(card.key);
       }
+      if (card.el.getAttribute('data-theme') !== theme) card.el.setAttribute('data-theme', theme);
       if (response.lastElementChild !== card.el) response.append(card.el);
     }
     setFollowupButtons();
