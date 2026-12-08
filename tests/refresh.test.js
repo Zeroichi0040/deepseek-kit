@@ -382,6 +382,33 @@ const settings = () => ({
     console.log('ok  rapid consecutive sends are counted independently');
   }
 
+  // Replacing a draft after an ignored Enter is not evidence that it left.
+  {
+    const route = '/a/chat/s/superseded';
+    const disk = {dck_settings: settings(), dck_counts: {[route]: 2}};
+    const a = await boot('https://chat.deepseek.com' + route, disk);
+    a.type('ignored'); a.enter();
+    a.type('replacement'); a.enter(); a.type('');
+    await sleep(200);
+    assert.equal(disk.dck_counts[route], 3);
+  }
+  // A full rerender may rebuild historical bubbles as well as the composer.
+  {
+    const route = '/a/chat/s/remount';
+    const disk = {dck_settings: settings(), dck_counts: {[route]: 2}};
+    const a = await boot('https://chat.deepseek.com' + route, disk);
+    const chat = a.w.document.getElementById('chat');
+    chat.innerHTML = '<div data-role="user">repeat</div>';
+    a.type('repeat'); a.enter();
+    a.ta.replaceWith(a.ta.cloneNode());
+    chat.innerHTML = '<div data-role="user">repeat</div><div data-role="assistant">repeat</div>';
+    await sleep(200);
+    assert.equal(disk.dck_counts[route], 2);
+    chat.insertAdjacentHTML('beforeend', '<div data-role="user">repeat</div>');
+    await sleep(200);
+    assert.equal(disk.dck_counts[route], 3);
+  }
+
   // 16. Automatic (hidden) send: the fallback click is dropped when you change the draft or move to another chat
   {
     const disk = { dck_settings: hiddenSettings() };
@@ -485,6 +512,23 @@ const settings = () => ({
     v.w.document.getElementById('toolbar').dispatchEvent(new v.w.MouseEvent('click', { bubbles: true, cancelable: true }));
     assert.strictEqual(v.ta.value, 'hello', 'visible mode: nothing inserted either');
     console.log('ok  unrelated toolbar clicks never insert context or press Enter');
+  }
+
+  // A reset missed by onChanged can first be discovered in the locked read.
+  // The discarded increment must not make the next scheduled prompt due.
+  {
+    const route = '/a/chat/s/missed-reset';
+    const disk = {dck_settings:{...settings(), showInjected:true, prompts:[
+      {id:'two', name:'Every two', text:'Every second', enabled:true, schedule:'every', everyN:2}
+    ]}};
+    const a = await boot('https://chat.deepseek.com' + route, disk, {locks:true});
+    disk.dck_counts_gen = 'remote-reset';
+    a.type('sent before reset'); a.enter(); a.type('');
+    await Promise.resolve(); // the count queue acquires its lock in a microtask
+    await buses.get(disk).lockTail.p;
+    a.type('after reset'); a.enter();
+    assert.equal(a.ta.value, 'after reset', 'unknown existing chat resumes at count one');
+    assert.equal(disk.dck_counts, undefined);
   }
 
   // 21. Reset all in one tab cancels increments another tab has counted but not saved yet

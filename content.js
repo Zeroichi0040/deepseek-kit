@@ -120,6 +120,7 @@
       if ((r && r.dck_counts_gen || '') !== gen) { // another tab did Reset all after these messages were counted here
         countGen = (r && r.dck_counts_gen) || '';
         pendingAdds = {}; pendingFresh = {};
+        inflightAdds = {}; inflightFresh = {};
         counts = viewOf(r && r.dck_counts);
         return;
       } // Reset all happened while reading: these increments belong to counts that were just wiped
@@ -149,6 +150,7 @@
   }
   function resetCounts() {
     countEpoch++;
+    newChatCount = 0;
     counts = {};
     pendingAdds = {}; pendingFresh = {};
     inflightAdds = {}; inflightFresh = {};
@@ -444,7 +446,7 @@
     const stamp = editsOf(el);
     const hadContext = alreadyHasContext(el.value);
     const expected = messageText(el.value);
-    const oldUsers = new Set(SITE.memoryUserMessages().map(u => u.el));
+    const oldMatches = matchingUsers(expected);
     const earlier = hiddenSends.get(el);
     const handled = pressEnter(el, !!o.skipKit);
     // The Kit's own Enter handling started a hidden send: that is this send, and the context sitting in the box
@@ -460,8 +462,7 @@
       if (!el.isConnected || currentPath !== path) {
         // Replacing the composer is not a send acknowledgement. Require a
         // newly rendered matching user message, never an assistant reply.
-        return expected && SITE.memoryUserMessages().some(u => !oldUsers.has(u.el) &&
-          (messageText(u.text) === expected || u.fragments.some(t => messageText(t) === expected))) ? 'sent' : null;
+        return hasNewMatchingUser(expected, oldMatches) ? 'sent' : null;
       }
       if (boxCleared(el)) return 'sent';
       if (el.value !== base) return 'cancelled';
@@ -511,21 +512,21 @@
   // Compare the visible message rather than the inserted context (Hidden mode may have stripped it already).
   const messageText = (text) => stripContext(text).replace(/\s+/g, ' ').trim();
   const newChatPath = (path) => /^\/a\/chat\/s\/[^/]+\/?$/.test(path);
-  function finishSend(r, sent, destination, confirmAnswers = true) {
+  function finishSend(r, sent, destination) {
     if (!sends.delete(r)) return;
     if (!sent) { logEvent('Send not confirmed'); return; }
-    logEvent(confirmAnswers ? 'Send confirmed by composer/message evidence' : 'Send superseded; answers not confirmed');
-    if (confirmAnswers) (r.askEntries || []).forEach(entry => {
+    logEvent('Send confirmed by composer/message evidence');
+    (r.askEntries || []).forEach(entry => {
       if (askPending.get(entry.key) === entry) askPending.delete(entry.key);
       askMarkSent(entry.key, entry.answers);
     });
-    if (confirmAnswers && r.askEntries.length) logEvent('Question submissions confirmed: ' + r.askEntries.length);
-    if (confirmAnswers && r.followup) {
+    if (r.askEntries.length) logEvent('Question submissions confirmed: ' + r.askEntries.length);
+    if (r.followup) {
       usedFollowups.add(r.followup.key);
       if (stagedFollowup === r.followup) stagedFollowup = null;
       setFollowupButtons();
     }
-    if(confirmAnswers&&r.xm)xmArm(r.xm,destination);
+    if(r.xm)xmArm(r.xm,destination);
     if (!r.countEnabled) return;
     if (destination) addCount(destination, 1, true);
     else countSend(r.path);
@@ -542,15 +543,19 @@
       if (Object.prototype.hasOwnProperty.call(counts, path)) { finishSend(r, false); return; }
       r.destination = path;
     }
-    const expected = messageText(r.text);
-    if (expected && hasNewMatchingUser(r)) {
+    if (hasNewMatchingUser(r.expected, r.oldMatches)) {
       finishSend(r, true, path);
     }
   }
-  function hasNewMatchingUser(r) {
-    const expected = messageText(r.text);
-    return !!expected && SITE.memoryUserMessages().some(u => !r.messages.has(u.el) &&
-      (messageText(u.text) === expected || u.fragments.some(t => messageText(t) === expected)));
+  function matchingUsers(expected) {
+    if (!expected) return [];
+    return SITE.memoryUserMessages().filter(u => messageText(u.text) === expected ||
+      u.fragments.some(t => messageText(t) === expected)).map(u => u.el);
+  }
+  function hasNewMatchingUser(expected, oldMatches) {
+    // Rebuilding a historical bubble with the same text is not a new message.
+    const matches = matchingUsers(expected);
+    return matches.length > oldMatches.length && matches.some(el => !oldMatches.includes(el));
   }
   function checkSends() {
     const now = Date.now();
@@ -558,7 +563,7 @@
       const path = location.pathname;
       if (now - r.t0 >= SEND_ACK_WAIT) { finishSend(r, false); }
       else if (path !== r.path || r.destination) checkTransition(r, path);
-      else if (boxCleared(r.el) || (!r.el.isConnected && hasNewMatchingUser(r))) finishSend(r, true);
+      else if (boxCleared(r.el) || (!r.el.isConnected && hasNewMatchingUser(r.expected, r.oldMatches))) finishSend(r, true);
     });
     if (!sends.size) { clearInterval(sendTimer); sendTimer = 0; }
   }
@@ -566,20 +571,24 @@
     const text = el.value;
     const path = location.pathname;
     for (const r of Array.from(sends)) {
-      if (r.el !== el) continue;
+      if (r.el !== el) {
+        if (!r.el.isConnected) finishSend(r, false);
+        continue;
+      }
       if (r.path !== path || r.destination) {
         checkTransition(r, path);
         finishSend(r, false); // a new explicit send supersedes an unresolved transition
         continue;
       }
       if (r.text === text) return; // the same send, triggered twice (Enter and a click, or Enter pressed again)
-      finishSend(r, true, undefined, false); // a superseded attempt is not proof of submitted answers
+      finishSend(r, hasNewMatchingUser(r.expected, r.oldMatches));
     }
     const askEntries = [...askPending.values()].filter(entry => entry.path === path && entry.el === el && text.includes(entry.text));
     const followup = stagedFollowup && stagedFollowup.el === el && stagedFollowup.path === path && messageText(text) === messageText(stagedFollowup.query) ? stagedFollowup : null;
     if (!countEnabled && !askEntries.length && !followup) return;
     const xm=xmTrackSend(text,path);
-    sends.add({ el, path, text, countEnabled, askEntries, xm, followup, t0: Date.now(), messages: new Set(SITE.memoryUserMessages().map(u => u.el)) });
+    const expected = messageText(text);
+    sends.add({ el, path, text, expected, oldMatches: matchingUsers(expected), countEnabled, askEntries, xm, followup, t0: Date.now() });
     logEvent('Send awaiting confirmation (' + askEntries.length + ' pending question form(s))');
     if (!sendTimer) sendTimer = setInterval(checkSends, 100);
   }
@@ -800,7 +809,11 @@
     true
   );
   document.addEventListener('input', (e) => {
-    if (e.target instanceof HTMLTextAreaElement && !e.target.closest('#dck-drawer, .dck-vis')) { updatePicker(); refreshAll(false); }
+    if (e.target instanceof HTMLTextAreaElement && !e.target.closest('#dck-drawer, .dck-vis')) {
+      // A page can refill the box before the acknowledgement poll observes the clear.
+      if (sends.size && boxCleared(e.target)) checkSends();
+      updatePicker(); refreshAll(false);
+    }
   }, true);
 
   // ---------- Lists in the message box: Shift+Enter continues a "1." / "-" / ">" list, on an empty item it leaves it ----------
