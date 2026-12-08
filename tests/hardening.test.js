@@ -126,6 +126,45 @@ const hidden = { showInjected: false, defaultEnabled: false, visualsPrompt: fals
     assert.strictEqual(disk.dck_settings.collapseThinking,true,'second edit retained');
     ok('failed write is retried before an unrelated later save');
   }
+  // Drive acknowledgements explicitly: an edit during a failed write must
+  // wake the drain once, and persistent failure must leave it idle for retry.
+  {
+    const disk = {dck_settings:{}, dck_memories:[]};
+    const writes = [];
+    const a = await boot({}, [], {
+      get: cb => cb(JSON.parse(JSON.stringify(disk))),
+      set: (obj, cb, chrome) => writes.push({obj, finish(error) {
+        if (error) chrome.runtime.lastError = {message:error};
+        else Object.assign(disk, JSON.parse(JSON.stringify(obj)));
+        cb(); delete chrome.runtime.lastError;
+      }}),
+    });
+    a.doc.getElementById('dck-fab').click();
+    [...a.drawer.querySelectorAll('[role=tab]')].find(t => t.textContent.startsWith('Settings')).click();
+    [...a.drawer.querySelectorAll('.dck-acchead')].find(h => h.textContent.startsWith('Messages')).click();
+    const toggle = label => a.drawer.querySelector('input[aria-label="' + label + '"]').click();
+    toggle('Next-message summary');
+    await sleep(0);
+    toggle('Collapse reasoning');
+    assert.equal(writes.length, 1);
+    writes[0].finish('offline');
+    await sleep(0);
+    assert.equal(writes.length, 2, 'second save retries the failed head');
+    writes[1].finish('still offline');
+    await sleep(0);
+    assert.equal(writes.length, 2, 'persistent failure does not spin');
+    assert.deepEqual(disk.dck_settings, {});
+    toggle('Next-message summary');
+    for (let i = 2; i < 5; i++) {
+      await sleep(0);
+      assert.equal(writes.length, i + 1);
+      writes[i].finish();
+    }
+    assert.equal(disk.dck_settings.showSummary, true);
+    assert.equal(disk.dck_settings.collapseThinking, true);
+    assert.deepEqual(writes.slice(2).map(w => w.obj.dck_settings.showSummary), [false,false,true]);
+    ok('overlapping saves retry in order, stop on persistent failure, and recover');
+  }
   // storage that errors on load, or hands back nothing, still boots
   {
     const a = await boot({}, [], { get: (cb, c) => { c.runtime.lastError = { message: 'Extension context invalidated' }; cb(undefined); c.runtime.lastError = undefined; } });
