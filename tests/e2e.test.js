@@ -815,8 +815,8 @@ async function askForms() {
   assert.ok(await first.locator('input[type=radio]').first().isDisabled(), 'sent: the options are locked');
   assert.ok(await first.locator('.dck-ask-again').isVisible());
   await p.evaluate((html) => { const b = document.querySelector('.md-code-block'); b.insertAdjacentHTML('afterend', html); b.remove(); }, fence('ask', SPEC));
-  await p.waitForFunction(() => { const c = document.querySelector('.dck-vis[data-kind=ask]'); return c && /Answers sent/.test(c.querySelector('.dck-ask-note').textContent); }, null, { timeout: 4000 });
   const re = p.locator('.dck-vis[data-kind=ask]').first();
+  await re.locator('.dck-ask-note').filter({hasText:'Answers sent'}).waitFor({timeout:4000});
   assert.ok(await re.locator('input[type=radio]').first().isDisabled(), 'a redrawn card comes back locked');
   assert.ok(await re.locator('.dck-ask-opt', { hasText: 'Web application' }).locator('input').isChecked(), 'and still shows what was sent');
   await re.locator('.dck-ask-again').click();
