@@ -117,7 +117,7 @@ const hidden = { showInjected: false, defaultEnabled: false, visualsPrompt: fals
       const input = a.drawer.querySelector('input[aria-label="'+label+'"]');
       assert.ok(input,label); input.click();
     };
-    toggle('Show context summary');
+    toggle('Next-message summary');
     await sleep(100);
     assert.ok(/Could not save/.test(a.toastText()));
     toggle('Collapse reasoning');
