@@ -974,8 +974,55 @@
     return [...disk.values()];
   }
 
+  // Merge independent prompt/snippet edits instead of replacing the entire array.
+  // Same-record concurrent edits use the existing explicit conflict policy.
+  function mergeSettingsRecords(base, desired, latest) {
+    if (JSON.stringify(base) === JSON.stringify(latest)) return desired;
+    const merged = mergeMemoryEdits(base, desired, latest);
+    const original = new Set(base.map(row => row.id));
+    // Keep the insertion position of new local records (snippets are prepended).
+    for (let i = desired.length - 1; i >= 0; i--) {
+      const id = desired[i].id;
+      if (original.has(id)) continue;
+      const index = merged.findIndex(row => row.id === id);
+      if (index < 0) continue;
+      const [row] = merged.splice(index, 1);
+      const next = desired.slice(i + 1).find(x => merged.some(y => y.id === x.id));
+      const before = next ? merged.findIndex(x => x.id === next.id) : merged.length;
+      merged.splice(before, 0, row);
+    }
+    return merged;
+  }
+
+  function mergeSettingsEdits(base, desired, latest, onConflict = () => {}) {
+    const merged = {...latest};
+    for (const key of Object.keys(desired)) {
+      if (JSON.stringify(base[key]) === JSON.stringify(desired[key])) continue;
+      if (key === 'prompts' || key === 'snippets') {
+        try { merged[key] = mergeSettingsRecords(base[key] || [], desired[key], latest[key] || []); }
+        catch (_) { onConflict(key); }
+      } else if (key === 'drawerOrganization') {
+        const org = {...(latest[key] || {})};
+        for (const tab of Object.keys(desired[key])) {
+          const previous = base[key]?.[tab] || {};
+          const entry = {...(org[tab] || {})};
+          for (const field of Object.keys(desired[key][tab])) {
+            if (JSON.stringify(previous[field]) !== JSON.stringify(desired[key][tab][field])) {
+              entry[field] = desired[key][tab][field];
+            }
+          }
+          org[tab] = entry;
+        }
+        merged[key] = org;
+      } else {
+        merged[key] = desired[key];
+      }
+    }
+    return merged;
+  }
+
   const core = {
-    XM_PATH, xmProposal, xmParseBatch, xmBatchIssues, xmReviewBatch, MEMORY_BATCH_LIMIT, xmReviewed, xmFind, memoryTitle, MEMORY_WARN_TOKENS, xmReviewChange, xmUndoChange, mergeMemoryEdits, AUTO_MEMORY_PROMPT,
+    XM_PATH, xmProposal, xmParseBatch, xmBatchIssues, xmReviewBatch, MEMORY_BATCH_LIMIT, xmReviewed, xmFind, memoryTitle, MEMORY_WARN_TOKENS, xmReviewChange, xmUndoChange, mergeMemoryEdits, mergeSettingsEdits, AUTO_MEMORY_PROMPT,
     looseJson, formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, parseFollowups, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, validateBackup, tokens, selectMemories,
     scheduleDue, applyVariables, promptEntries, shouldInject, activePrompts, buildPrefix, estimateTokens, summarize,
     describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList, cleanSnippetName, filterSnippets,
