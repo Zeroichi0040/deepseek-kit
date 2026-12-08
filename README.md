@@ -13,7 +13,7 @@ DeepSeek Kit is an independent, community-made browser extension. It is not affi
 | Area | What you get |
 | --- | --- |
 | **Prompts** | A built-in baseline prompt plus as many custom prompts as you want. Schedule each for the first message, every *N* messages, or every message. |
-| **Memory** | Small notes that are always included, included with the first message of a chat, or included when a matching key is mentioned. Group notes by category and set a per-message token budget. |
+| **Memory** | Active notes are included with the first message of each new chat. Group notes by category and optionally enable automatic memory saving. |
 | **Snippets** | Reusable text with slash-command autocomplete. Type `/` in the composer to search, navigate, and insert a snippet. |
 | **Context controls** | See what will be added to your next message, preview it, or insert it immediately. Choose whether inserted context stays visible for review or is hidden and sent automatically. |
 | **Code blocks** | Collapse long blocks (or every block), show line numbers, preview Markdown, and collect multiple code blocks into a ZIP. |
@@ -237,7 +237,7 @@ A new installation starts with the Default prompt and no snippets or notes.
 
 Existing installations keep their own prompts, memories, snippets, and code-block settings when updated. Settings are migrated as needed; your own content is never replaced.
 
-Data from the 0.3 and 0.4 settings formats is migrated automatically. Existing notes remain enabled, and the memory token budget defaults to unlimited.
+Data from the 0.3 and 0.4 settings formats is migrated automatically. Existing active notes stay active; previously disabled notes stay inactive. Legacy per-note schedules and token budgets are no longer used.
 
 If the extension is open in multiple DeepSeek tabs, a save in one tab is picked up by the others.
 
