@@ -155,15 +155,44 @@ const hidden = { showInjected: false, defaultEnabled: false, visualsPrompt: fals
     assert.equal(writes.length, 2, 'persistent failure does not spin');
     assert.deepEqual(disk.dck_settings, {});
     toggle('Next-message summary');
-    for (let i = 2; i < 5; i++) {
-      await sleep(0);
-      assert.equal(writes.length, i + 1);
-      writes[i].finish();
-    }
+    await sleep(0);
+    assert.equal(writes.length, 3);
+    assert.equal(writes[2].obj.dck_settings.showSummary, true);
+    assert.equal(writes[2].obj.dck_settings.collapseThinking, true);
+    writes[2].finish();
+    await sleep(0);
     assert.equal(disk.dck_settings.showSummary, true);
     assert.equal(disk.dck_settings.collapseThinking, true);
-    assert.deepEqual(writes.slice(2).map(w => w.obj.dck_settings.showSummary), [false,false,true]);
+    assert.equal(writes.length, 3, 'all failed edits recovered in one acknowledged write');
     ok('overlapping saves retry in order, stop on persistent failure, and recover');
+  }
+  {
+    const disk = {dck_settings:{prompts:[{id:'p',name:'Rule',text:'short'}]}};
+    const attempts = [];
+    const a = await boot({}, [], {
+      get: cb => cb(JSON.parse(JSON.stringify(disk))),
+      set: (obj, cb, chrome) => {
+        const text = obj.dck_settings.prompts[0].text;
+        attempts.push(text);
+        if (text.length > 8) chrome.runtime.lastError = {message:'QUOTA_BYTES'};
+        else Object.assign(disk, JSON.parse(JSON.stringify(obj)));
+        cb(); delete chrome.runtime.lastError;
+      },
+    });
+    a.doc.getElementById('dck-fab').click();
+    const edit = text => {
+      a.drawer.querySelector('[aria-label="Edit Rule prompt"]').click();
+      a.drawer.querySelector('[aria-label="Prompt text"]').value = text;
+      [...a.drawer.querySelectorAll('[role=dialog] button')].find(b => b.textContent === 'Save').click();
+    };
+    edit('too long for this quota');
+    await sleep(0);
+    assert.equal(disk.dck_settings.prompts[0].text, 'short');
+    edit('fits now');
+    await sleep(0);
+    assert.deepEqual(attempts, ['too long for this quota', 'fits now']);
+    assert.equal(disk.dck_settings.prompts[0].text, 'fits now');
+    ok('a corrective edit recovers from a size-dependent quota failure');
   }
   // storage that errors on load, or hands back nothing, still boots
   {

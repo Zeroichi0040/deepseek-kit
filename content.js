@@ -209,20 +209,26 @@
     let attemptedLength;
     try {
       while (noteQueue.length) {
-        attemptedLength = noteQueue.length;
-        const op = noteQueue[0];
+        // A later edit may shrink a snapshot that previously exceeded quota.
+        // Replay failed edits in order, then persist their combined result once.
+        const batch = pendingSaveError ? noteQueue.slice() : [noteQueue[0]];
+        attemptedLength = batch.length;
         const write = async () => {
           const r = await storeGet(['dck_memories','dck_memory_reviewed','dck_settings']);
-          const latest = cleanMemories(r.dck_memories);
-          const merged = op.replaceNotes ? op.desired : XM.mergeMemoryEdits(op.base, op.desired, latest, e => toast(e.message));
-          const mergedSettings = op.replaceSettings || !r.dck_settings
-            ? op.nextSettings
-            : XM.mergeSettingsEdits(op.previousSettings, op.nextSettings, migrateSettings(r.dck_settings),
-                key => toast('Concurrent edit to ' + key + ' - reopen the item and try again'));
-          rememberRev(op.rev);
-          await storePut({dck_settings:mergedSettings,dck_memories:merged,dck_rev:op.rev,...(op.resetReview?{dck_memory_reviewed:[]}: {})});
+          let merged = cleanMemories(r.dck_memories);
+          let mergedSettings = r.dck_settings ? migrateSettings(r.dck_settings) : null;
+          for (const op of batch) {
+            merged = op.replaceNotes ? op.desired : XM.mergeMemoryEdits(op.base, op.desired, merged, e => toast(e.message));
+            mergedSettings = op.replaceSettings || !mergedSettings ? op.nextSettings
+              : XM.mergeSettingsEdits(op.previousSettings, op.nextSettings, mergedSettings,
+                  key => toast('Concurrent edit to ' + key + ' - reopen the item and try again'));
+          }
+          const rev = batch.at(-1).rev;
+          const resetReview = batch.some(op => op.resetReview);
+          rememberRev(rev);
+          await storePut({dck_settings:mergedSettings,dck_memories:merged,dck_rev:rev,...(resetReview?{dck_memory_reviewed:[]}: {})});
           pendingSaveError = '';
-          noteQueue.shift();
+          noteQueue.splice(0, batch.length);
           noteSaves = noteQueue.length;
           if (!noteSaves) {
             const changed = JSON.stringify(memories)!==JSON.stringify(merged);
@@ -231,7 +237,7 @@
             settingsBase=clone(mergedSettings);
             if(changed)memories=merged;
             noteBase=clone(merged);
-            memoryReviewed=op.resetReview?[]:XM.xmReviewed(r.dck_memory_reviewed);
+            memoryReviewed=resetReview?[]:XM.xmReviewed(r.dck_memory_reviewed);
             if (changed) xmStripDraft();
             if (changed || settingsChanged) refreshStoredEdits();
           }
