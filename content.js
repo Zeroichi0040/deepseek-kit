@@ -195,6 +195,53 @@
   function rememberRev(rev){
     myRevs.push(rev);if(myRevs.length>20)myRevs.shift();
   }
+  // Staged snapshots describe successive user edits, not successful writes. Keep
+  // each transaction until storage acknowledges it so a failed save can be retried
+  // by the next save without losing changes to unrelated notes or settings.
+  const noteQueue = [];
+  let noteDrainRunning = false;
+  async function drainNoteQueue() {
+    if (noteDrainRunning) return;
+    noteDrainRunning = true;
+    try {
+      while (noteQueue.length) {
+        const op = noteQueue[0];
+        const write = async () => {
+          const r = await storeGet(['dck_memories','dck_memory_reviewed','dck_settings']);
+          const latest = cleanMemories(r.dck_memories);
+          let merged;
+          try { merged = op.replaceNotes ? op.desired : XM.mergeMemoryEdits(op.base, op.desired, latest); }
+          catch(e) { toast(e.message); merged = latest; }
+          const mergedSettings = op.replaceSettings || !r.dck_settings || hasLegacyKeys(r.dck_settings)
+            ? op.nextSettings
+            : XM.mergeSettingsEdits(op.previousSettings, op.nextSettings, migrateSettings(r.dck_settings),
+                key => toast('Concurrent edit to ' + key + ' - reopen the item and try again'));
+          await storePut({dck_settings:mergedSettings,dck_memories:merged,dck_rev:op.rev,...(op.resetReview?{dck_memory_reviewed:[]}: {})});
+          if (noteQueue.length === 1) {
+            const changed = JSON.stringify(memories)!==JSON.stringify(merged);
+            const settingsChanged = JSON.stringify(settings)!==JSON.stringify(mergedSettings);
+            if(settingsChanged)settings=mergedSettings;
+            settingsBase=clone(mergedSettings);
+            if(changed)memories=merged;
+            noteBase=clone(merged);
+            memoryReviewed=op.resetReview?[]:XM.xmReviewed(r.dck_memory_reviewed);
+            if(changed||settingsChanged){if(!xmEnabled())xmCancel();xmStripDraft();xmRedraw();}
+          }
+        };
+        if (navigator.locks?.request) await navigator.locks.request('dck_notes', write);
+        else await write();
+        noteQueue.shift();
+        noteSaves = noteQueue.length;
+      }
+    } catch(e) {
+      storageFailed(e.message);
+      // Retain the failed operation and any later edits. Do not spin if storage
+      // remains unavailable. The next explicit save resumes the queue.
+      toast('Unsaved edits retained in this tab - make another save to retry before reloading.');
+    } finally {
+      noteDrainRunning = false;
+    }
+  }
   function save(replaceNotes=false,resetReview=false,replaceSettings=false) {
     const rev=newId();rememberRev(rev);
     const base=clone(noteBase), nextSettings=clone(settings), previousSettings=settingsBase||{};
@@ -202,31 +249,9 @@
     const old=new Map(base.map(n=>[n.id,n]));
     for(const n of memories)if(old.has(n.id)&&JSON.stringify(n)!==JSON.stringify(old.get(n.id)))n.memoryRev=newId();
     const desired=cleanMemories(clone(memories));noteBase=clone(desired);
-    if(!navigator.locks?.request){
-      storeSet({dck_settings:nextSettings,dck_memories:desired,dck_rev:rev,...(resetReview?{dck_memory_reviewed:[]}: {})});
-      return;
-    }
-    noteSaves++;
-    navigator.locks.request('dck_notes',async()=>{
-      const r=await storeGet(['dck_memories','dck_memory_reviewed','dck_settings']);
-      const latest=cleanMemories(r.dck_memories);
-      let merged;
-      try{merged=replaceNotes?desired:XM.mergeMemoryEdits(base,desired,latest);}
-      catch(e){toast(e.message);merged=latest;}
-      const mergedSettings=replaceSettings||!r.dck_settings||hasLegacyKeys(r.dck_settings)?nextSettings:migrateSettings(r.dck_settings);
-      if(mergedSettings!==nextSettings)for(const k of Object.keys(nextSettings))if(JSON.stringify(previousSettings[k])!==JSON.stringify(nextSettings[k]))mergedSettings[k]=nextSettings[k];
-      await storePut({dck_settings:mergedSettings,dck_memories:merged,dck_rev:rev,...(resetReview?{dck_memory_reviewed:[]}: {})});
-      if(noteSaves===1){
-        const changed=JSON.stringify(memories)!==JSON.stringify(merged);
-        const settingsChanged=JSON.stringify(settings)!==JSON.stringify(mergedSettings);
-        if(settingsChanged)settings=mergedSettings;
-        settingsBase=clone(mergedSettings);
-        if(changed)memories=merged;
-        noteBase=clone(merged);
-        memoryReviewed=resetReview?[]:XM.xmReviewed(r.dck_memory_reviewed);
-        if(changed||settingsChanged){if(!xmEnabled())xmCancel();xmStripDraft();xmRedraw();}
-      }
-    }).catch(e=>storageFailed(e.message)).finally(()=>{noteSaves--;});
+    noteQueue.push({rev,base,desired,nextSettings,previousSettings,replaceNotes,resetReview,replaceSettings});
+    noteSaves=noteQueue.length;
+    void drainNoteQueue();
   }
   // Without this, a tab opened earlier keeps its old copy of your notes and overwrites newer ones on its next save.
   function listenForOtherTabs() {
