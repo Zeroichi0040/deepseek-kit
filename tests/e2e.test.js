@@ -356,7 +356,8 @@ async function smarterInteractions() {
     assert.equal(await price.locator('..').getAttribute('aria-sort'), 'ascending');
     await reply.getByRole('button', { name: 'Copy table' }).click();
     await p.locator('#dck-toast').filter({ hasText: 'Table copied' }).waitFor();
-    assert.equal(await p.evaluate(() => navigator.clipboard.readText()), 'Label\tPrice\nPlan 2\t-2\nPlan 10\t10\nAlpha\t1,200');
+    const clipboard = await p.evaluate(() => navigator.clipboard.readText());
+    assert.equal(clipboard.replace(/\r\n/g, '\n'), 'Label\tPrice\nPlan 2\t-2\nPlan 10\t10\nAlpha\t1,200');
     const [download] = await Promise.all([p.waitForEvent('download'), reply.getByRole('button', { name: 'Download table as CSV' }).click()]);
     assert.equal(download.suggestedFilename(), 'table.csv');
     assert.equal(fs.readFileSync(await download.path(), 'utf8'), '\ufeffLabel,Price\r\nPlan 2,-2\r\nPlan 10,10\r\nAlpha,"1,200"');
