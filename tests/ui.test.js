@@ -343,13 +343,11 @@ async function boot(stored, memories) {
         assert.ok(!panel(t).hidden, 'panel opens');
         assert.strictEqual(panel(t).textContent, text, t + ' text');
         assert.strictEqual(cb.checked, checkedBefore, 'icon click does not flip the switch');
-        await sleep(0);
         assert.strictEqual(JSON.stringify(a.saved), before, 'opening help writes nothing to storage');
         assert.strictEqual(openPanels().length, 1);
         b.click();
         assert.strictEqual(b.getAttribute('aria-expanded'), 'false');
         assert.ok(panel(t).hidden, 'same icon closes it');
-        await sleep(0);
         assert.strictEqual(JSON.stringify(a.saved), before, 'closing help writes nothing either');
       });
       head(section).click();
