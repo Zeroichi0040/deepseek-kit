@@ -275,7 +275,7 @@ The suite covers pure logic, DeepSeek page finders, UI behavior, question forms,
 | --- | --- |
 | `manifest.json` | Manifest V3 configuration and content-script loading order |
 | `content.js` | Extension runtime, panel UI, storage, context insertion, and feature coordination |
-| `lib.js` | Pure logic: settings migration, schedules, variables, memory budgeting, snippets, and ZIP creation |
+| `lib.js` | Pure logic: settings migration, schedules, variables, first-message memory selection, snippets, and ZIP creation |
 | `site.js` | DeepSeek-specific DOM finders and diagnostics probes |
 | `tables.js` | Native Markdown table sorting and export |
 | `ask.js` | Parsing and rendering interactive question forms |
