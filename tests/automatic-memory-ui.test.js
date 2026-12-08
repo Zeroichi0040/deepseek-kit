@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const read=f=>fs.readFileSync(path.join(__dirname,'..',f),'utf8');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const disk={dck_settings:{enabled:true,memoryEnabled:true,showInjected:true,defaultEnabled:false,visualsPrompt:false,askPrompt:false,followupSuggestions:false},dck_memories:[{id:'manual',key:'identity',value:'Sample user',importance:'first',category:'General',enabled:true}]};
-async function boot(){
+async function boot(options={}){
   const dom=new JSDOM('<!doctype html><body><div id="composer"><textarea></textarea><button type="submit" aria-label="Send"><svg></svg></button></div></body>',{url:'https://chat.deepseek.com/a/chat/s/test',runScripts:'outside-only',pretendToBeVisual:true});
   const w=dom.window;let tail=Promise.resolve();
   // Disconnect observers before JSDOM destroys its document; queued mutation callbacks
@@ -12,7 +12,7 @@ async function boot(){
   w.MutationObserver=class extends NativeObserver { constructor(fn){super(fn);observers.push(this);} };
   const close=()=>{for(const observer of observers)observer.disconnect();w.close();};
   Object.defineProperty(w.navigator,'locks',{value:{request:(name,fn)=>{const r=tail.then(fn);tail=r.catch(()=>{});return r;}}});
-  w.chrome={runtime:{getManifest:()=>({version:'0.22.0'})},storage:{local:{get:(keys,cb)=>cb(JSON.parse(JSON.stringify(disk))),set:(o,cb)=>{Object.assign(disk,JSON.parse(JSON.stringify(o)));if(cb)cb();}}}};
+  w.chrome={runtime:{getManifest:()=>({version:'0.22.0'})},storage:{local:{get:(keys,cb)=>cb(JSON.parse(JSON.stringify(disk))),set:(o,cb)=>{if(options.failMemoryWrite&&Object.prototype.hasOwnProperty.call(o,'dck_memory_reviewed')){options.failMemoryWrite=false;w.chrome.runtime.lastError={message:'simulated memory storage failure'};if(cb)cb();delete w.chrome.runtime.lastError;return;}Object.assign(disk,JSON.parse(JSON.stringify(o)));if(cb)cb();}}}};
   w.confirm=()=>true;
   for(const f of ['lib.js','site.js','tables.js','visuals.js','markdown.js','ask.js','content.js'])w.eval(read(f));
   await sleep(70);
@@ -129,6 +129,31 @@ async function boot(){
     assert.equal(disk.dck_memories.find(n=>n.id==='manual').value,'Sample user');
     assert.ok([...a.d.querySelectorAll('[data-dck-memory-card]')].some(n=>n.textContent.includes('Should require approval')&&n.textContent.includes('Approve')));
     assert.ok([...a.d.querySelectorAll('[data-dck-memory-card]')].some(n=>n.textContent.includes('saved automatically')));
+  }finally{a.close();}
+  // A failed automatic write must neither save the note nor mark its proposal reviewed.
+  // The same card must remain available for explicit approval.
+  const options={failMemoryWrite:true};
+  a=await boot(options);
+  try{
+    const before=JSON.stringify(disk.dck_memory_reviewed||[]);
+    const send=a.composer.querySelector('button');
+    a.ta.value='Remember a new retry test';
+    await a.btn('Insert now');
+    let proposal;
+    send.addEventListener('click',()=>{
+      const user=a.d.createElement('div');user.className='fbb737a4';user.textContent='Remember a new retry test';a.composer.before(user);a.ta.value='';
+      proposal=a.reply(JSON.stringify({action:'upsert',title:'Retry test note',value:'Storage failure regression'}));
+    },{once:true});
+    send.click();await sleep(3300);
+    assert.equal(options.failMemoryWrite,false,'automatic save attempted');
+    assert.ok(!disk.dck_memories.some(n=>n.key==='Retry test note'));
+    assert.equal(JSON.stringify(disk.dck_memory_reviewed||[]),before);
+    const card=proposal.box.nextElementSibling;
+    assert.ok(!card.textContent.includes('saved automatically'));
+    const approve=[...card.querySelectorAll('button')].find(b=>b.textContent==='Approve');
+    assert.ok(approve,'failed proposal remains reviewable');
+    approve.click();await sleep(120);
+    assert.ok(disk.dck_memories.some(n=>n.key==='Retry test note'),'manual retry succeeds');
   }finally{a.close();}
   console.log('Automatic memory UI passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
