@@ -386,7 +386,7 @@
     return event.defaultPrevented;
   }
 
-  const boxCleared = (el) => !el.isConnected || !el.value.trim();
+  const boxCleared = (el) => !!el?.isConnected && !el.value.trim();
 
   // Polls check() every 100 ms; resolves with its first truthy value, or null once `ms` have passed.
   function waitFor(check, ms) {
@@ -429,6 +429,8 @@
     const path = location.pathname;
     const stamp = editsOf(el);
     const hadContext = alreadyHasContext(el.value);
+    const expected = messageText(el.value);
+    const oldUsers = new Set(SITE.memoryUserMessages().map(u => u.el));
     const earlier = hiddenSends.get(el);
     const handled = pressEnter(el, !!o.skipKit);
     // The Kit's own Enter handling started a hidden send: that is this send, and the context sitting in the box
@@ -439,6 +441,14 @@
     const base = el.value;
     const state = () => {
       if (editsOf(el) !== stamp) return 'cancelled'; // you changed or deleted the draft: an empty box is then not a send
+      const currentPath = location.pathname;
+      if (currentPath !== path && !(path === '/' && newChatPath(currentPath))) return 'cancelled';
+      if (!el.isConnected || currentPath !== path) {
+        // Replacing the composer is not a send acknowledgement. Require a
+        // newly rendered matching user message, never an assistant reply.
+        return expected && SITE.memoryUserMessages().some(u => !oldUsers.has(u.el) &&
+          (messageText(u.text) === expected || u.fragments.some(t => messageText(t) === expected))) ? 'sent' : null;
+      }
       if (boxCleared(el)) return 'sent';
       if (el.value !== base) return 'cancelled';
       return null;
@@ -448,7 +458,7 @@
     if (handled) return 'unconfirmed';
     const now = state();
     if (now) return now;
-    if (location.pathname !== path) return 'cancelled'; // the fallback click would send into another chat
+    if (location.pathname !== path || !el.isConnected) return 'unconfirmed'; // never retry in a replacement composer or another chat
     if (!clickSend(el)) return 'nobutton';
     logEvent('Send: used the send button');
     return (await waitFor(state, SEND_WAIT)) || 'failed';
@@ -519,9 +529,14 @@
       r.destination = path;
     }
     const expected = messageText(r.text);
-    if (expected && SITE.chatMessages().some((m) => !r.messages.has(m) && messageText(m.textContent || '') === expected)) {
+    if (expected && hasNewMatchingUser(r)) {
       finishSend(r, true, path);
     }
+  }
+  function hasNewMatchingUser(r) {
+    const expected = messageText(r.text);
+    return !!expected && SITE.memoryUserMessages().some(u => !r.messages.has(u.el) &&
+      (messageText(u.text) === expected || u.fragments.some(t => messageText(t) === expected)));
   }
   function checkSends() {
     const now = Date.now();
@@ -529,7 +544,7 @@
       const path = location.pathname;
       if (now - r.t0 >= SEND_ACK_WAIT) { finishSend(r, false); }
       else if (path !== r.path || r.destination) checkTransition(r, path);
-      else if (boxCleared(r.el)) finishSend(r, true);
+      else if (boxCleared(r.el) || (!r.el.isConnected && hasNewMatchingUser(r))) finishSend(r, true);
     });
     if (!sends.size) { clearInterval(sendTimer); sendTimer = 0; }
   }
@@ -550,7 +565,7 @@
     const followup = stagedFollowup && stagedFollowup.el === el && stagedFollowup.path === path && messageText(text) === messageText(stagedFollowup.query) ? stagedFollowup : null;
     if (!countEnabled && !askEntries.length && !followup) return;
     const xm=xmTrackSend(text,path);
-    sends.add({ el, path, text, countEnabled, askEntries, xm, followup, t0: Date.now(), messages: new Set(path === '/' ? SITE.chatMessages() : []) });
+    sends.add({ el, path, text, countEnabled, askEntries, xm, followup, t0: Date.now(), messages: new Set(SITE.memoryUserMessages().map(u => u.el)) });
     logEvent('Send awaiting confirmation (' + askEntries.length + ' pending question form(s))');
     if (!sendTimer) sendTimer = setInterval(checkSends, 100);
   }
