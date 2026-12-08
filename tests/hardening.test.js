@@ -16,7 +16,7 @@ async function boot(stored, memories, opts) {
   const w = dom.window;
   const saved = {};
   w.chrome = { runtime: {}, storage: { local: {
-    get: (keys, cb) => (opts.get ? opts.get(cb, w.chrome) : cb({ dck_settings: stored, dck_memories: memories || [] })),
+    get: (keys, cb) => (opts.get ? opts.get(cb, w.chrome) : cb(JSON.parse(JSON.stringify({ dck_settings: stored, dck_memories: memories || [], ...saved })))),
     set: (o, cb) => (opts.set ? opts.set(o, cb, w.chrome) : (Object.assign(saved, o), cb && cb())),
   } } };
   scripts.forEach((s) => w.eval(s));
@@ -84,6 +84,47 @@ const hidden = { showInjected: false, defaultEnabled: false, visualsPrompt: fals
     Array.from(a.drawer.querySelectorAll('.dck-acchead')).find((h) => h.textContent.startsWith('Diagnostics')).click();
     assert.ok(/last write failed: QUOTA_BYTES/.test(a.drawer.textContent), 'Diagnostics shows the error');
     ok('failed storage write: toast and Diagnostics row');
+  }
+  // A detached composer is not an acknowledgement and must never receive a retry.
+  {
+    const a = await boot(hidden);
+    let clicks = 0;
+    a.doc.getElementById('send').addEventListener('click', () => clicks++);
+    a.ta.addEventListener('keydown', () => a.ta.replaceWith(a.doc.createElement('textarea')), {once:true});
+    a.type(a.ta, 'hello');
+    a.key(a.ta, 'Enter');
+    await sleep(5500);
+    assert.strictEqual(clicks, 0, 'no fallback click after composer replacement');
+    assert.ok(/not confirmed/.test(a.toastText()), a.toastText());
+    assert.ok(!Object.keys(a.saved.dck_counts || {}).length, 'no phantom message counted');
+    ok('replaced composer does not confirm or retry a send');
+  }
+  // A later unrelated save must retry the original failed write.
+  {
+    const disk = { dck_settings: {}, dck_memories: [] };
+    let fail = true;
+    const a = await boot({}, [], {
+      get: cb => cb(JSON.parse(JSON.stringify(disk))),
+      set: (o, cb, c) => {
+        if (fail) { fail = false; c.runtime.lastError = {message:'temporary failure'}; cb(); delete c.runtime.lastError; return; }
+        Object.assign(disk, JSON.parse(JSON.stringify(o))); if(cb) cb();
+      },
+    });
+    a.doc.getElementById('dck-fab').click();
+    [...a.drawer.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Settings')).click();
+    [...a.drawer.querySelectorAll('.dck-acchead')].find(h=>h.textContent.startsWith('Messages')).click();
+    const toggle = label => {
+      const input = a.drawer.querySelector('input[aria-label="'+label+'"]');
+      assert.ok(input,label); input.click();
+    };
+    toggle('Show context summary');
+    await sleep(100);
+    assert.ok(/Could not save/.test(a.toastText()));
+    toggle('Collapse reasoning');
+    await sleep(100);
+    assert.strictEqual(disk.dck_settings.showSummary,false,'first edit retried');
+    assert.strictEqual(disk.dck_settings.collapseThinking,true,'second edit retained');
+    ok('failed write is retried before an unrelated later save');
   }
   // storage that errors on load, or hands back nothing, still boots
   {
