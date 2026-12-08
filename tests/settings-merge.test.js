@@ -24,4 +24,45 @@ const conflict = mergeSettingsEdits(base, local, remote, key=>conflicts.push(key
 assert.deepEqual(conflicts,['prompts']);
 assert.equal(conflict.prompts[0].text,'conflicting A');
 assert.equal(conflict.showSummary,false);
+// A deleted or concurrently modified item cannot discard an unrelated edit.
+for (const key of ['prompts', 'snippets']) {
+  const start = migrateSettings({[key]: [{id:'one', text:'first'}, {id:'two', text:'second'}]});
+  const mine = clone(start), theirs = clone(start);
+  mine[key][0].text = 'stale edit';
+  mine[key][1].text = 'keep this edit';
+  mine[key].unshift({id:'new', text:'new'});
+  theirs[key].shift();
+  theirs[key].push({id:'remote', text:'remote'});
+  const conflicts = [];
+  const result = mergeSettingsEdits(start, mine, theirs, key => conflicts.push(key));
+  assert.deepEqual(conflicts, [key]);
+  assert.deepEqual(result[key].map(row => row.id), ['new', 'two', 'remote']);
+  assert.equal(result[key][1].text, 'keep this edit');
+}
+{
+  const mine = clone(base), theirs = clone(base);
+  mine.drawerOrganization.prompts.order = ['b', 'a'];
+  mine.drawerOrganization.prompts.collapsed.push('Local');
+  theirs.drawerOrganization.prompts.collapsed.push('Remote');
+  theirs.prompts[0].enabled = false;
+  const result = mergeSettingsEdits(base, mine, theirs);
+  assert.deepEqual(result.drawerOrganization.prompts.order, ['b', 'a']);
+  assert.deepEqual(result.drawerOrganization.prompts.collapsed, ['Remote', 'Local']);
+  assert.equal(result.prompts[0].enabled, false);
+  theirs.drawerOrganization.prompts.order = ['a', 'b'];
+  const conflicts = [];
+  const raced = mergeSettingsEdits(base, mine, theirs, key => conflicts.push(key));
+  assert.deepEqual(conflicts, ['prompts order']);
+  assert.deepEqual(raced.drawerOrganization.prompts.order, ['a', 'b']);
+}
+{
+  const mine = clone(base), theirs = clone(base);
+  mine.prompts.reverse();
+  theirs.prompts[0].enabled = false;
+  const result = mergeSettingsEdits(base, mine, theirs);
+  assert.deepEqual(result.prompts.map(row => row.id), ['b', 'a']);
+  assert.equal(result.prompts[1].enabled, false);
+}
+const legacy = {systemPrompt:'old', prompts:[{id:'legacy-prompt-0',text:'custom'}]};
+assert.deepEqual(migrateSettings(legacy), migrateSettings(legacy));
 console.log('settings merge regression tests passed');

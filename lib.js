@@ -236,7 +236,7 @@
     const legacy = String(s.systemPrompt || '');
     if (legacy.trim()) {
       s.prompts.unshift({
-        id: newId(),
+        // cleanPrompts assigns a stable, collision-free legacy ID in every tab.
         name: s.multiPrompt ? 'Previous prompt' : 'Custom prompt',
         text: legacy,
         enabled: !s.multiPrompt, // in multi mode the single prompt was not in use, so keep it switched off
@@ -963,12 +963,18 @@
   }
   // Merge only intentional manual-note changes against the latest disk state. A stale tab
   // cannot overwrite automatic notes that arrived while it was editing a different note.
-  function mergeMemoryEdits(base,desired,latest){
+  function mergeMemoryEdits(base,desired,latest,onConflict){
     const old=new Map(base.map(n=>[n.id,n])),wanted=new Map(desired.map(n=>[n.id,n])),disk=new Map(latest.map(n=>[n.id,n]));
     for(const id of new Set([...old.keys(),...wanted.keys()])){
       const a=old.get(id),b=wanted.get(id),current=disk.get(id);
       if(xmSame(a,b))continue;
-      if(!xmSame(a,current))throw new Error('Memory changed in another tab; reopen the note and try again');
+      if(xmSame(current,b))continue;
+      if(!xmSame(a,current)){
+        const error = new Error('Memory changed in another tab; reopen the note and try again');
+        if (!onConflict) throw error;
+        onConflict(error);
+        continue;
+      }
       if(b)disk.set(id,b);else disk.delete(id);
     }
     return [...disk.values()];
@@ -976,22 +982,37 @@
 
   // Merge independent prompt/snippet edits instead of replacing the entire array.
   // Same-record concurrent edits use the existing explicit conflict policy.
-  function mergeSettingsRecords(base, desired, latest) {
-    if (JSON.stringify(base) === JSON.stringify(latest)) return desired;
-    const merged = mergeMemoryEdits(base, desired, latest);
+  function mergeSettingsRecords(base, desired, latest, conflict) {
+    if (xmSame(base, latest)) return desired;
+    const merged = mergeMemoryEdits(base, desired, latest, conflict);
     const original = new Set(base.map(row => row.id));
-    // Keep the insertion position of new local records (snippets are prepended).
-    for (let i = desired.length - 1; i >= 0; i--) {
-      const id = desired[i].id;
-      if (original.has(id)) continue;
-      const index = merged.findIndex(row => row.id === id);
-      if (index < 0) continue;
-      const [row] = merged.splice(index, 1);
-      const next = desired.slice(i + 1).find(x => merged.some(y => y.id === x.id));
-      const before = next ? merged.findIndex(x => x.id === next.id) : merged.length;
-      merged.splice(before, 0, row);
+    const existing = new Set(latest.map(row => row.id));
+    const ordered = merged.filter(row => existing.has(row.id));
+    // Apply a local reorder to the shared rows while retaining remotely added
+    // rows in their slots. A competing reorder keeps the stored order.
+    const wanted = new Set(desired.map(row => row.id));
+    const shared = ordered.filter(row => original.has(row.id) && wanted.has(row.id));
+    const sharedById = new Map(shared.map(row => [row.id, row]));
+    const orderOf = rows => rows.map(row => row.id).filter(id => sharedById.has(id));
+    const oldOrder = orderOf(base), nextOrder = orderOf(desired);
+    if (!xmSame(oldOrder, nextOrder)) {
+      const diskOrder = orderOf(ordered);
+      if (xmSame(diskOrder, oldOrder)) {
+        let position = 0;
+        for (let i = 0; i < ordered.length; i++) {
+          if (sharedById.has(ordered[i].id)) ordered[i] = sharedById.get(nextOrder[position++]);
+        }
+      } else if (!xmSame(diskOrder, nextOrder)) conflict();
     }
-    return merged;
+    // Insert new local rows before their next surviving neighbour.
+    if (!desired.some(row => !existing.has(row.id) && !original.has(row.id))) return ordered;
+    let before = ordered.length;
+    for (let i = desired.length - 1; i >= 0; i--) {
+      const row = desired[i];
+      if (!existing.has(row.id) && !original.has(row.id)) ordered.splice(before, 0, row);
+      else if (existing.has(row.id)) before = ordered.findIndex(item => item.id === row.id);
+    }
+    return ordered;
   }
 
   function mergeSettingsEdits(base, desired, latest, onConflict = () => {}) {
@@ -999,8 +1020,9 @@
     for (const key of Object.keys(desired)) {
       if (JSON.stringify(base[key]) === JSON.stringify(desired[key])) continue;
       if (key === 'prompts' || key === 'snippets') {
-        try { merged[key] = mergeSettingsRecords(base[key] || [], desired[key], latest[key] || []); }
-        catch (_) { onConflict(key); }
+        let conflicted = false;
+        merged[key] = mergeSettingsRecords(base[key] || [], desired[key], latest[key] || [], () => { conflicted = true; });
+        if (conflicted) onConflict(key);
       } else if (key === 'drawerOrganization') {
         const org = {...(latest[key] || {})};
         for (const tab of Object.keys(desired[key])) {
@@ -1008,7 +1030,15 @@
           const entry = {...(org[tab] || {})};
           for (const field of Object.keys(desired[key][tab])) {
             if (JSON.stringify(previous[field]) !== JSON.stringify(desired[key][tab][field])) {
-              entry[field] = desired[key][tab][field];
+              const before = previous[field] || [], after = desired[key][tab][field], current = entry[field] || [];
+              if (field === 'order') {
+                if (xmSame(current, before) || xmSame(current, after)) entry[field] = after;
+                else onConflict(tab + ' order');
+              } else {
+                // Categories and collapsed groups are membership lists.
+                entry[field] = current.filter(name => !before.includes(name) || after.includes(name))
+                  .concat(after.filter(name => !before.includes(name) && !current.includes(name)));
+              }
             }
           }
           org[tab] = entry;
