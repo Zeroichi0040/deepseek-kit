@@ -237,7 +237,7 @@
       storageFailed(e.message);
       // Retain the failed operation and any later edits. Do not spin if storage
       // remains unavailable. The next explicit save resumes the queue.
-      toast('Unsaved edits retained in this tab - make another save to retry before reloading.');
+      toast('Could not save (' + storage.error + '). Unsaved edits retained in this tab - make another save to retry before reloading.');
     } finally {
       noteDrainRunning = false;
     }
