@@ -1212,10 +1212,11 @@ async function thinkTimer() {
   chk('T5 the shimmer label is untouched', await p.evaluate(() => document.querySelector('[data-virtual-list-item-key="1"] span._5255ff8').firstChild.nodeValue === 'Thinking'));
   const look = await p.evaluate(() => { const b = document.querySelector('[data-virtual-list-item-key="1"]'); const t = getComputedStyle(b.querySelector('.dck-think-timer')), l = getComputedStyle(b.querySelector('span._5255ff8')); return { same: t.color === l.color && t.fontSize === l.fontSize, opacity: t.opacity }; });
   chk('T5b the clock has the label\'s size and colour, fully opaque', look.same && look.opacity === '1', JSON.stringify(look));
-  await p.evaluate(() => document.documentElement.setAttribute('data-dck-fold', '')); await p.waitForTimeout(200);
+  await settingsTab(p, 'Messages');
+  await toggle(p, 'Collapse reasoning');
+  await close(p);
   const folded = await p.evaluate(() => { const t = document.querySelector('[data-virtual-list-item-key="1"] .dck-think-timer'); const r = t.getBoundingClientRect(); const body = document.querySelector('[data-virtual-list-item-key="1"] .ds-think-content'); return { w: r.width, h: r.height, bodyH: body.getBoundingClientRect().height }; });
   chk('T6 the clock stays visible while the block is folded', folded.w > 0 && folded.h > 0 && folded.bodyH === 0, JSON.stringify(folded));
-  await p.evaluate(() => document.documentElement.removeAttribute('data-dck-fold'));
   await p.evaluate(() => finish(1)); await p.waitForTimeout(300);
   chk('T7 the clock is gone once the site says "Thought for N seconds"', (await T(1)) === null, String(await T(1)));
   await p.evaluate(() => addThinking(2, true)); await p.waitForTimeout(1500);
