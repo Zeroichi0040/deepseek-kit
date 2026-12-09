@@ -154,7 +154,7 @@ The built-in **Questions** prompt encourages forms when several related decision
 
 ## Follow-up suggestions
 
-DeepSeek can put one to three follow-up offers in a `dck-followups` fence. Each object has a `label` (visible offer), `query` (the full message to send), and optional `button` (defaults to Yes). Earlier arrays of strings still work. Kit prefers one useful next step and displays each offer as a separate row below the reply.
+DeepSeek can put one to three follow-up offers in a `dck-followups` fence. Each object has a `label` (visible offer), `query` (the full message to send), and optional `button`. If the button text is missing, invalid, or longer than 24 characters, Kit displays **Yes** and keeps the original query. Earlier arrays of strings still work. Kit prefers one useful next step and displays each offer as a separate row below the reply.
 
 Clicking a button sends its query through the normal composer; hovering over it reveals the query. Kit protects existing drafts and recognized pending file attachments. In Visible mode, due context still requires review before you send. A cancelled or failed send does not permanently consume the suggestion.
 

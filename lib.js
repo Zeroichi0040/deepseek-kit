@@ -64,9 +64,9 @@
       if (!legacy && (!item || typeof item !== 'object' || Array.isArray(item))) continue;
       const label = clean(legacy ? item : item.label, 180);
       const query = legacy ? label : clean(item.query, 1000, true);
-      const button = legacy ? 'Send' : item.button === undefined ? 'Yes' : clean(item.button, 24);
+      const button = legacy ? 'Send' : clean(item.button, 24) || 'Yes';
       const key = query.replace(/\s+/g, ' ').toLowerCase();
-      if (!label || !query || !button || label.startsWith(MARKER_START) || query.startsWith(MARKER_START) || suggestions.has(key)) continue;
+      if (!label || !query || label.startsWith(MARKER_START) || query.startsWith(MARKER_START) || suggestions.has(key)) continue;
       suggestions.set(key, { label, query, button });
       if (suggestions.size === 3) break;
     }
@@ -926,7 +926,17 @@
     'For a new memory, use a short natural title and concise fact. Example:\n```dck-memory\n{"action":"upsert","title":"Prototyping language","value":"Prefers Python for rapid prototyping."}\n```',
     'To update an existing memory, reuse its exact id from the Memories list: {"action":"upsert","id":"existing-id","value":"Updated fact"}. To forget when explicitly asked, use {"action":"delete","id":"existing-id"}. Do not invent IDs, duplicate existing memories or propose conflicting operations targeting the same memory. The Kit handles saving or review; never claim a memory was saved. Omit the block if nothing warrants a change.'
   ].join('\n');
-  const xmSame = (a,b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+  // Storage can return object properties in a different order. Array order is meaningful.
+  function sameStoredValue(a, b) {
+    if (a === b) return true;
+    if (Array.isArray(a)) {
+      return Array.isArray(b) && a.length === b.length && a.every((value, i) => sameStoredValue(value, b[i]));
+    }
+    if (!isObj(a) || !isObj(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length &&
+      keys.every(key => Object.hasOwn(b, key) && sameStoredValue(a[key], b[key]));
+  }
   function xmReviewed(raw) {
     return (Array.isArray(raw)?raw:[]).filter(x=>typeof x==='string'&&x.length<=4096).slice(-MEMORY_REVIEW_LIMIT);
   }
@@ -943,7 +953,7 @@
     if(!p) throw new Error('Invalid memory proposal');
     if(reviewed.includes(id)) throw new Error('Proposal was already reviewed');
     const next=cleanMemories(notes),before=approve?xmFind(next,p):null;
-    if(approve&&!xmSame(before,expected)) throw new Error('Memory changed in another tab; review again');
+    if(approve&&!sameStoredValue(before,expected ?? null)) throw new Error('Memory changed in another tab; review again');
     if(auto&&(!approve||p.action!=='upsert'||(before&&(!before.automatic||!before.enabled)))) throw new Error('This proposal needs manual approval');
     let after=before;
     if(approve&&p.action==='upsert'){
@@ -957,7 +967,7 @@
   function xmUndoChange(notes,reviewed,id,receipt){
     if(!receipt||!receipt.undoable||!reviewed.includes(id))throw new Error('Undo is no longer available');
     const next=cleanMemories(notes),index=next.findIndex(n=>n.id===receipt.after.id);
-    if(index<0||!xmSame(next[index],receipt.after))throw new Error('Memory has changed since this save; edit the current note instead');
+    if(index<0||!sameStoredValue(next[index],receipt.after))throw new Error('Memory has changed since this save; edit the current note instead');
     if(receipt.before)next[index]={...receipt.before};else next.splice(index,1);
     return next;
   }
@@ -967,9 +977,9 @@
     const old=new Map(base.map(n=>[n.id,n])),wanted=new Map(desired.map(n=>[n.id,n])),disk=new Map(latest.map(n=>[n.id,n]));
     for(const id of new Set([...old.keys(),...wanted.keys()])){
       const a=old.get(id),b=wanted.get(id),current=disk.get(id);
-      if(xmSame(a,b))continue;
-      if(xmSame(current,b))continue;
-      if(!xmSame(a,current)){
+      if(sameStoredValue(a,b))continue;
+      if(sameStoredValue(current,b))continue;
+      if(!sameStoredValue(a,current)){
         const error = new Error('Memory changed in another tab; reopen the note and try again');
         if (!onConflict) throw error;
         onConflict(error);
@@ -983,7 +993,7 @@
   // Merge independent prompt/snippet edits instead of replacing the entire array.
   // Same-record concurrent edits use the existing explicit conflict policy.
   function mergeSettingsRecords(base, desired, latest, conflict) {
-    if (xmSame(base, latest)) return desired;
+    if (sameStoredValue(base, latest)) return desired;
     const merged = mergeMemoryEdits(base, desired, latest, conflict);
     const original = new Set(base.map(row => row.id));
     const existing = new Set(latest.map(row => row.id));
@@ -995,14 +1005,14 @@
     const sharedById = new Map(shared.map(row => [row.id, row]));
     const orderOf = rows => rows.map(row => row.id).filter(id => sharedById.has(id));
     const oldOrder = orderOf(base), nextOrder = orderOf(desired);
-    if (!xmSame(oldOrder, nextOrder)) {
+    if (!sameStoredValue(oldOrder, nextOrder)) {
       const diskOrder = orderOf(ordered);
-      if (xmSame(diskOrder, oldOrder)) {
+      if (sameStoredValue(diskOrder, oldOrder)) {
         let position = 0;
         for (let i = 0; i < ordered.length; i++) {
           if (sharedById.has(ordered[i].id)) ordered[i] = sharedById.get(nextOrder[position++]);
         }
-      } else if (!xmSame(diskOrder, nextOrder)) conflict();
+      } else if (!sameStoredValue(diskOrder, nextOrder)) conflict();
     }
     // Insert new local rows before their next surviving neighbour.
     if (!desired.some(row => !existing.has(row.id) && !original.has(row.id))) return ordered;
@@ -1018,7 +1028,7 @@
   function mergeSettingsEdits(base, desired, latest, onConflict = () => {}) {
     const merged = {...latest};
     for (const key of Object.keys(desired)) {
-      if (JSON.stringify(base[key]) === JSON.stringify(desired[key])) continue;
+      if (sameStoredValue(base[key], desired[key])) continue;
       if (key === 'prompts' || key === 'snippets') {
         let conflicted = false;
         merged[key] = mergeSettingsRecords(base[key] || [], desired[key], latest[key] || [], () => { conflicted = true; });
@@ -1029,10 +1039,10 @@
           const previous = base[key]?.[tab] || {};
           const entry = {...(org[tab] || {})};
           for (const field of Object.keys(desired[key][tab])) {
-            if (JSON.stringify(previous[field]) !== JSON.stringify(desired[key][tab][field])) {
+            if (!sameStoredValue(previous[field], desired[key][tab][field])) {
               const before = previous[field] || [], after = desired[key][tab][field], current = entry[field] || [];
               if (field === 'order') {
-                if (xmSame(current, before) || xmSame(current, after)) entry[field] = after;
+                if (sameStoredValue(current, before) || sameStoredValue(current, after)) entry[field] = after;
                 else onConflict(tab + ' order');
               } else {
                 // Categories and collapsed groups are membership lists.
@@ -1052,7 +1062,7 @@
   }
 
   const core = {
-    XM_PATH, xmProposal, xmParseBatch, xmBatchIssues, xmReviewBatch, MEMORY_BATCH_LIMIT, xmReviewed, xmFind, memoryTitle, MEMORY_WARN_TOKENS, xmReviewChange, xmUndoChange, mergeMemoryEdits, mergeSettingsEdits, AUTO_MEMORY_PROMPT,
+    XM_PATH, xmProposal, xmParseBatch, xmBatchIssues, xmReviewBatch, MEMORY_BATCH_LIMIT, xmReviewed, xmFind, memoryTitle, MEMORY_WARN_TOKENS, xmReviewChange, xmUndoChange, sameStoredValue, mergeMemoryEdits, mergeSettingsEdits, AUTO_MEMORY_PROMPT,
     looseJson, formatElapsed, DEFAULTS, BUILTIN_DEFAULT_PROMPT, VISUALS_PROMPT, ASK_PROMPT, parseFollowups, askPromptText, cleanPrompts, cleanSnippets, cleanMemories, keyMatches, visualsPromptText, VARIABLES, VARIABLE_NAMES, migrateSettings, hasLegacyKeys, validateBackup, tokens, selectMemories,
     scheduleDue, applyVariables, promptEntries, shouldInject, activePrompts, buildPrefix, estimateTokens, summarize,
     describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList, cleanSnippetName, filterSnippets,

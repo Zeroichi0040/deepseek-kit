@@ -30,7 +30,12 @@ const { enhanceTable, serializeTable } = require('../tables.js');
   const legacy = text => ({ label: text, query: text, button: 'Send' });
   assert.deepEqual(parseFollowups('["Compare A and B","Show an example"]'), ['Compare A and B', 'Show an example'].map(legacy));
   assert.deepEqual(parseFollowups(JSON.stringify([{label:'Want a worked example?',query:'Show a detailed worked example.',button:'Yes'},{label:'Duplicate',query:'SHOW A DETAILED WORKED EXAMPLE.'},{label:'Different',query:'Explain another case.'}])), [{label:'Want a worked example?',query:'Show a detailed worked example.',button:'Yes'},{label:'Different',query:'Explain another case.',button:'Yes'}]);
-  assert.deepEqual(parseFollowups(JSON.stringify([{label:'Invalid',query:'x'.repeat(1001)},{label:'Invalid button',query:'valid',button:'x'.repeat(25)},{label:'Missing query'}])), []);
+  assert.deepEqual(parseFollowups(JSON.stringify([{label:'Invalid',query:'x'.repeat(1001)},{label:'Missing query'}])), []);
+  const offer = { label: 'QA first option', query: 'QA-DCK-1209 FOLLOWUP A: reply OK' };
+  const next = { label: 'QA second option', query: 'QA-DCK-1209 FOLLOWUP B: reply OK', button: 'Continue' };
+  for (const button of ['Go on and on and on and on and on', '', 3, 'bad\ntext']) {
+    assert.deepEqual(parseFollowups(JSON.stringify([{ ...offer, button }, next])), [{ ...offer, button: 'Yes' }, next]);
+  }
   assert.equal(migrateSettings({}).tableTools, true);
   assert.equal(validateBackup({settings:{tableTools:false}}).settings.tableTools,false);
   assert.deepEqual(parseFollowups(JSON.stringify([

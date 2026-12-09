@@ -24,6 +24,21 @@ const conflict = mergeSettingsEdits(base, local, remote, key=>conflicts.push(key
 assert.deepEqual(conflicts,['prompts']);
 assert.equal(conflict.prompts[0].text,'conflicting A');
 assert.equal(conflict.showSummary,false);
+// A storage round trip may return the same object keys in a different order.
+// Only a changed value should make the first edit conflict.
+for (const [key, field, value] of [['prompts', 'enabled', false], ['snippets', 'text', 'first edit']]) {
+  const mine = clone(base), stored = clone(base);
+  mine[key][0][field] = value;
+  stored[key][0] = Object.fromEntries(Object.entries(stored[key][0]).reverse());
+  const saved = mergeSettingsEdits(base, mine, stored, assert.fail);
+  assert.deepEqual(saved, mine);
+
+  stored[key][0].name = 'Changed in another tab';
+  const conflicts = [];
+  const rejected = mergeSettingsEdits(base, mine, stored, key => conflicts.push(key));
+  assert.deepEqual(conflicts, [key]);
+  assert.deepEqual(rejected[key], stored[key]);
+}
 // A deleted or concurrently modified item cannot discard an unrelated edit.
 for (const key of ['prompts', 'snippets']) {
   const start = migrateSettings({[key]: [{id:'one', text:'first'}, {id:'two', text:'second'}]});

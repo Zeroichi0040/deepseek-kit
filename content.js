@@ -9,7 +9,7 @@
     buildPrefix, summarize, describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList,
     cleanSnippetName, filterSnippets, searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,
     langFromClass, detectBlock, suggestFilename, uniqueName, makeZip,
-    resolveCount, addCounts, pruneCounts, MARKER_START, parseFollowups,
+    resolveCount, addCounts, pruneCounts, MARKER_START, parseFollowups, sameStoredValue,
   } = globalThis.DCK_LIB;
   const SITE = globalThis.DCK_SITE;
   const VIS = globalThis.DCK_VIS;
@@ -231,8 +231,8 @@
           noteQueue.splice(0, batch.length);
           noteSaves = noteQueue.length;
           if (!noteSaves) {
-            const changed = JSON.stringify(memories)!==JSON.stringify(merged);
-            const settingsChanged = JSON.stringify(settings)!==JSON.stringify(mergedSettings);
+            const changed = !sameStoredValue(memories, merged);
+            const settingsChanged = !sameStoredValue(settings, mergedSettings);
             if(settingsChanged)settings=mergedSettings;
             settingsBase=clone(mergedSettings);
             if(changed)memories=merged;
@@ -262,7 +262,7 @@
     const base=clone(noteBase), nextSettings=clone(settings), previousSettings=settingsBase||{};
     settingsBase=clone(nextSettings);
     const old=new Map(base.map(n=>[n.id,n]));
-    for(const n of memories)if(old.has(n.id)&&JSON.stringify(n)!==JSON.stringify(old.get(n.id)))n.memoryRev=newId();
+    for(const n of memories)if(old.has(n.id)&&!sameStoredValue(n, old.get(n.id)))n.memoryRev=newId();
     const desired=cleanMemories(clone(memories));noteBase=clone(desired);
     noteQueue.push({rev,base,desired,nextSettings,previousSettings,replaceNotes,resetReview,replaceSettings});
     noteSaves=noteQueue.length;
@@ -307,7 +307,7 @@
   }
   function commit(replaceNotes=false,resetReview=false,replaceSettings=false) {
     if(!xmEnabled())xmCancel();else if(!settings.memoryAutoSave)xmAuto=null;
-    if(JSON.stringify(noteBase)!==JSON.stringify(memories))xmStripDraft();
+    if(!sameStoredValue(noteBase, memories))xmStripDraft();
     save(replaceNotes,resetReview,replaceSettings);
     applyFold(); // keeps the reasoning fold in step with the On switch and the Collapse reasoning setting
     refreshAll(true);
@@ -1158,12 +1158,12 @@
       if (ui.editingSnippetId !== null) return settings.snippets.find(row => row.id === ui.editingSnippetId);
       return memories.find(row => row.id === ui.editingMemory);
     };
-    const original = JSON.stringify(editState());
+    const original = clone(editState() ?? null);
     panel.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button || !['Save', 'Delete', 'Restore', 'Reset to built-in'].includes(button.textContent.trim())) return;
       const category = panel.querySelector('select[aria-label="Category"]');
-      if (original !== JSON.stringify(editState()) || (category && !categoryNames(ui.tab).includes(category.value))) {
+      if (!sameStoredValue(original, editState() ?? null) || (category && !categoryNames(ui.tab).includes(category.value))) {
         event.stopImmediatePropagation();
         toast('This item or category changed in another tab. Copy your draft and reopen the editor.');
       }
@@ -1428,7 +1428,6 @@
   }
 
   // Inline memory cards share the existing note store.
-  const xmSame = (a,b) => JSON.stringify(a || null) === JSON.stringify(b || null);
   const xmReceiptKey = (name,id) => JSON.stringify([name,id]);
   function xmRememberReceipt(name,id,receipt) {
     if (xmSession !== name) return;
@@ -1627,7 +1626,7 @@
     if (!reviewed) {
       if(!targetError)actions.append(btn('Approve',()=>xmReviewProposal(item,before,p,true)));
       actions.append(btn('Dismiss',()=>xmReviewProposal(item,before,p,false)));
-    } else if (receipt && receipt.status === 'saved' && receipt.undoable && xmSame(before,receipt.after)) {
+    } else if (receipt && receipt.status === 'saved' && receipt.undoable && sameStoredValue(before,receipt.after)) {
       actions.append(btn('Undo',()=>xmUndo(item,receipt)));
     }
     const memoryName=XM.memoryTitle(before||receipt?.before||receipt?.after||{key:p.title||p.key||'Memory'});
