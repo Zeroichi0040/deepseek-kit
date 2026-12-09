@@ -4,7 +4,7 @@ A local-first toolkit for **DeepSeek Chat**. Add reusable prompts, lightweight m
 
 DeepSeek Kit is an independent, community-made browser extension. It is not affiliated with or endorsed by DeepSeek.
 
-> **Current version:** 0.24.1
+> **Current version:** 0.24.2
 >
 > **Compatibility:** Chrome and Chromium-based browsers (including Edge and Brave), Chrome 105+
 
@@ -239,7 +239,9 @@ Existing installations keep their own prompts, memories, snippets, and code-bloc
 
 Data from the 0.3 and 0.4 settings formats is migrated automatically. Existing active notes stay active; previously disabled notes stay inactive. Legacy per-note schedules and token budgets are no longer used.
 
-If the extension is open in multiple DeepSeek tabs, a save in one tab is picked up by the others.
+If the extension is open in multiple DeepSeek tabs, independent prompt and snippet edits carry across tabs. If another tab changes or deletes the item you are editing, Kit keeps your draft open. Copy anything you want to keep, then cancel and reopen the current item if it still exists.
+
+If a settings or note save fails, keep that tab open. Make another save in the same tab to retry the pending edits before reloading. If storage is full, you can shorten or remove an item as part of that retry.
 
 ## Known limitations
 
