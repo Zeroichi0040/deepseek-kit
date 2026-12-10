@@ -131,9 +131,10 @@
   function trim(v) {
     return Number(v.toPrecision(6)).toString();
   }
+  const fullFormatter = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 21 });
   function fullNum(v, unit) {
     if (v === null || v === undefined || !isFinite(v)) return '-';
-    return (Math.abs(v) > 0 && Math.abs(v) < 0.001 ? String(v) : v.toLocaleString('en-US', { maximumSignificantDigits: 21 })) + (unit ? (/^[%$]/.test(unit) ? unit : ' ' + unit) : '');
+    return (Math.abs(v) > 0 && Math.abs(v) < 0.001 ? String(v) : fullFormatter.format(v)) + (unit ? (/^[%$]/.test(unit) ? unit : ' ' + unit) : '');
   }
 
   // Reserve original labels before generating suffixes, so e.g. Same, Same,
@@ -157,8 +158,8 @@
     return Math.round(pct * 10) / 10 + '%';
   }
 
-  function categoryTip(spec, i, names = uniqueNames(spec.series.map(s => s.name))) {
-    return [spec.labels[i], ...spec.series.map((s, si) => (spec.series.length > 1 ? names[si] + ': ' : '') + fullNum(s.values[i], spec.unit))].join('\n');
+  function categoryTip(spec, i, names = uniqueNames(spec.series.map(s => s.name)), labels = spec.labels) {
+    return [labels[i], ...spec.series.map((s, si) => (spec.series.length > 1 ? names[si] + ': ' : '') + fullNum(s.values[i], spec.unit))].join('\n');
   }
 
   // ---------- svg building
@@ -246,7 +247,8 @@
     if (spec.xTitle) g.appendChild(svgEl(doc, 'text', { x: left + pw / 2, y: H - 4, 'text-anchor': 'middle', class: 'dck-atitle' }, spec.xTitle));
 
     const names = uniqueNames(spec.series.map(s => s.name));
-    const tipOf = i => categoryTip(spec, i, names);
+    const categoryNames = uniqueNames(spec.labels);
+    const tipOf = i => categoryTip(spec, i, names, categoryNames);
 
     if (isScatter) {
       const xPos = (v) => left + ratio(v, xS) * pw;
@@ -327,7 +329,7 @@
         // unrelated positive and negative stack baselines.
         const prev = run[run.length - 1];
         if (stacked && prev && (prev.value < 0) !== (p.value < 0)) {
-          const t = Math.abs(prev.value) / (Math.abs(prev.value) + Math.abs(p.value));
+          const t = (Math.abs(prev.value) / 2) / (Math.abs(prev.value) / 2 + Math.abs(p.value) / 2);
           const x = prev.x + (p.x - prev.x) * t;
           const atZero = key => { const y = prev[key] + (p[key] - prev[key]) * t; return {x, y, base:y}; };
           run.push(atZero(prev.value < 0 ? 'negativeBase' : 'positiveBase'));

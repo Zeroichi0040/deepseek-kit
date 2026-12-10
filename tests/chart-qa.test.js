@@ -36,6 +36,8 @@ const labels=[...long.querySelectorAll('text.dck-tick[aria-label]')].map(x=>x.fi
 assert.equal(new Set(labels).size,labels.length);
 assert.ok(labels.length>1);
 assert.equal(new Set(V.uniqueNames(['Same','Same','Same (1)'])).size,3);
+const dup=chart(fixtures['15-duplicates']).svg;
+assert.equal(new Set([...dup.querySelectorAll('.dck-hit')].map(x=>x.getAttribute('data-tip').split('\n')[0])).size,4);
 assert.equal(V.formatNum(1e12),'1T');
 assert.notEqual(V.fullNum(1e-7),'0');
 assert.ok(V.niceScale(-1e308,1e308).ticks.length<=21);
