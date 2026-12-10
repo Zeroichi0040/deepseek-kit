@@ -1874,7 +1874,7 @@
 
   function diagnosticsText() {
     const manifest = chrome.runtime && chrome.runtime.getManifest ? chrome.runtime.getManifest() : { version: '?' };
-    const lines = ['DeepSeek Kit ' + manifest.version, 'Page: ' + location.pathname.replace(/[^/]+$/, '<id>'), 'Browser: ' + navigator.userAgent, ''];
+    const lines = ['DeepSeek Kit ' + manifest.version, 'Chart runtime: ' + (globalThis.DCK_VEGA_RUNTIME ? 'Vega-Lite available (verify each chart engine marker)' : 'Native SVG only'), 'Page: ' + location.pathname.replace(/[^/]+$/, '<id>'), 'Browser: ' + navigator.userAgent, ''];
     diagnostics().forEach((r) => lines.push((r.ok === true ? '[ok]   ' : r.ok === false ? '[FAIL] ' : r.warning ? '[warn] ' : '[info] ') + r.label + ': ' + r.detail));
     lines.push('', 'Recent events:');
     diag.events.forEach((e) => lines.push('  ' + e.t.toTimeString().slice(0, 8) + ' ' + e.msg));
