@@ -17,6 +17,7 @@
         "site.js",
         "tables.js",
         "visuals.js",
+        "chart-lite.js",
         "markdown.js",
         "ask.js",
         "content.js"
