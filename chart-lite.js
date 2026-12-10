@@ -114,6 +114,7 @@
     for (const [k,v] of Object.entries({x:0,y:0,width:result.width,height:result.height,fill:'transparent',class:'dck-vega-hit','aria-hidden':'true'})) hit.setAttribute(k,v);
     frame.appendChild(hit);
     const names = VIS.uniqueNames(spec.series.map(s=>s.name));
+    const labels = VIS.uniqueNames(spec.labels);
     shell.resolveTip = event => {
       if (event.target !== hit) return null;
       const rect = hit.getBoundingClientRect();
@@ -121,7 +122,7 @@
       const x = (event.clientX-rect.left) / rect.width * result.width;
       let lo=0, hi=positions.length-1;
       while (lo<hi) { const mid=(lo+hi)>>1; if (x>(positions[mid]+positions[mid+1])/2) lo=mid+1; else hi=mid; }
-      return VIS.categoryTip(spec,lo,names);
+      return VIS.categoryTip(spec,lo,names,labels);
     };
   }
 
