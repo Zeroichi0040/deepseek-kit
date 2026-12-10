@@ -238,12 +238,16 @@ async function smarterInteractions() {
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://chat.deepseek.com' });
     const send = fx('send-button.html');
     const stop = fx('stop-button.html');
-    const good = JSON.stringify([{ label: 'Want to compare prices?', query: 'Compare the prices', button: 'Yes' }, 'compare the prices', '<b>Show a worked example</b>']);
+    const good = JSON.stringify([
+      { label: 'Want to compare prices?', query: 'Compare the prices', button: 'Go on and on and on and on and on' },
+      'compare the prices', '<b>Show a worked example</b>',
+      { label: 'QA short one', query: 'QA-SHORT-1', button: 'Continue' },
+    ]);
     const tag = 'dck-followups';
     const row = (name, value) => `<tr><td>${name}</td><td>${value}</td></tr>`;
     const table = `<div class="ds-scroll-area" style="max-width:240px;overflow:auto"><table style="min-width:420px"><thead><tr><th>Label</th><th>Price</th></tr></thead><tbody>${row('Plan 10', '10')}${row('Plan 2', '-2')}${row('Alpha', '1,200')}</tbody></table></div>`;
     const ask = fence('ask', JSON.stringify({ questions: [{ question: 'How many people?', type: 'text' }] }));
-    const mock = `<body style="padding:16px;max-width:760px"><div id="history">
+    const mock = `<body style="padding:16px;max-width:760px"><div id="history" style="font-family:monospace">
       <div class="ds-message" data-message-id="bad"><div class="ds-markdown">${fence(tag, '{broken JSON')}</div></div>
       <div class="ds-message" data-message-id="used"><div class="ds-markdown">${fence(tag, '["List the tradeoffs"]')}</div></div>
       <div class="ds-message ds-message--user" data-message-author-role="user">List the tradeoffs</div>
@@ -279,8 +283,20 @@ async function smarterInteractions() {
     assert.equal(await reply.locator('.dck-table-actions').count(), 0);
     await p.locator('#action').evaluate((el, html) => { el.innerHTML = html; }, send);
     await currentChips.first().waitFor();
-    assert.deepEqual(await currentChips.allTextContents(), ['Yes', 'Send']);
-    assert.deepEqual(await reply.locator('.dck-followup-label').allTextContents(), ['Want to compare prices?', '<b>Show a worked example</b>']);
+    assert.deepEqual(await currentChips.allTextContents(), ['Yes', 'Send', 'Continue']);
+    assert.deepEqual(await reply.locator('.dck-followup-label').allTextContents(), ['Want to compare prices?', '<b>Show a worked example</b>', 'QA short one']);
+    for (const width of [852, 360]) {
+      await p.setViewportSize({ width, height: 861 });
+      const bounds = await currentChips.evaluateAll(buttons => buttons.map(button => {
+        const text = document.createRange();
+        text.selectNodeContents(button);
+        const { left, right, height } = button.getBoundingClientRect();
+        return { left, right, height, lines: text.getClientRects().length };
+      }));
+      assert.ok(bounds.every(b => b.lines === 1 && b.left === bounds[0].left && b.right === bounds[0].right &&
+        b.height === bounds[0].height && b.right <= width), 'single-line buttons align and fit at ' + width + 'px');
+    }
+    await p.setViewportSize({ width: 1000, height: 900 });
     assert.equal(await currentChips.first().getAttribute('title'), 'Compare the prices');
     assert.equal(await currentChips.locator('b').count(), 0);
     assert.ok(await reply.locator('.dck-vis[data-kind=ask]').isVisible());
@@ -356,7 +372,8 @@ async function smarterInteractions() {
     assert.equal(await price.locator('..').getAttribute('aria-sort'), 'ascending');
     await reply.getByRole('button', { name: 'Copy table' }).click();
     await p.locator('#dck-toast').filter({ hasText: 'Table copied' }).waitFor();
-    assert.equal(await p.evaluate(() => navigator.clipboard.readText()), 'Label\tPrice\nPlan 2\t-2\nPlan 10\t10\nAlpha\t1,200');
+    const clipboard = await p.evaluate(() => navigator.clipboard.readText());
+    assert.equal(clipboard.replace(/\r\n/g, '\n'), 'Label\tPrice\nPlan 2\t-2\nPlan 10\t10\nAlpha\t1,200');
     const [download] = await Promise.all([p.waitForEvent('download'), reply.getByRole('button', { name: 'Download table as CSV' }).click()]);
     assert.equal(download.suggestedFilename(), 'table.csv');
     assert.equal(fs.readFileSync(await download.path(), 'utf8'), '\ufeffLabel,Price\r\nPlan 2,-2\r\nPlan 10,10\r\nAlpha,"1,200"');
@@ -814,8 +831,8 @@ async function askForms() {
   assert.ok(await first.locator('input[type=radio]').first().isDisabled(), 'sent: the options are locked');
   assert.ok(await first.locator('.dck-ask-again').isVisible());
   await p.evaluate((html) => { const b = document.querySelector('.md-code-block'); b.insertAdjacentHTML('afterend', html); b.remove(); }, fence('ask', SPEC));
-  await p.waitForFunction(() => { const c = document.querySelector('.dck-vis[data-kind=ask]'); return c && /Answers sent/.test(c.querySelector('.dck-ask-note').textContent); }, null, { timeout: 4000 });
   const re = p.locator('.dck-vis[data-kind=ask]').first();
+  await re.locator('.dck-ask-note').filter({hasText:'Answers sent'}).waitFor({timeout:4000});
   assert.ok(await re.locator('input[type=radio]').first().isDisabled(), 'a redrawn card comes back locked');
   assert.ok(await re.locator('.dck-ask-opt', { hasText: 'Web application' }).locator('input').isChecked(), 'and still shows what was sent');
   await re.locator('.dck-ask-again').click();
@@ -1195,10 +1212,11 @@ async function thinkTimer() {
   chk('T5 the shimmer label is untouched', await p.evaluate(() => document.querySelector('[data-virtual-list-item-key="1"] span._5255ff8').firstChild.nodeValue === 'Thinking'));
   const look = await p.evaluate(() => { const b = document.querySelector('[data-virtual-list-item-key="1"]'); const t = getComputedStyle(b.querySelector('.dck-think-timer')), l = getComputedStyle(b.querySelector('span._5255ff8')); return { same: t.color === l.color && t.fontSize === l.fontSize, opacity: t.opacity }; });
   chk('T5b the clock has the label\'s size and colour, fully opaque', look.same && look.opacity === '1', JSON.stringify(look));
-  await p.evaluate(() => document.documentElement.setAttribute('data-dck-fold', '')); await p.waitForTimeout(200);
+  await settingsTab(p, 'Messages');
+  await toggle(p, 'Collapse reasoning');
+  await close(p);
   const folded = await p.evaluate(() => { const t = document.querySelector('[data-virtual-list-item-key="1"] .dck-think-timer'); const r = t.getBoundingClientRect(); const body = document.querySelector('[data-virtual-list-item-key="1"] .ds-think-content'); return { w: r.width, h: r.height, bodyH: body.getBoundingClientRect().height }; });
   chk('T6 the clock stays visible while the block is folded', folded.w > 0 && folded.h > 0 && folded.bodyH === 0, JSON.stringify(folded));
-  await p.evaluate(() => document.documentElement.removeAttribute('data-dck-fold'));
   await p.evaluate(() => finish(1)); await p.waitForTimeout(300);
   chk('T7 the clock is gone once the site says "Thought for N seconds"', (await T(1)) === null, String(await T(1)));
   await p.evaluate(() => addThinking(2, true)); await p.waitForTimeout(1500);
@@ -1328,6 +1346,41 @@ async function twoTabs() {
   assert.ok(/1$/.test(txt), 'the note was lost after the other tab saved (tab shows "' + txt + '")');
   assert.ok(await C.locator(sw).isChecked(), 'switch state');
   ok('a save in the older tab does not erase the new note');
+
+  await B.click('#dck-fab');
+  for (const tab of [A, B]) await tab.getByRole('tab', { name: /Snippets/ }).click();
+  const createSnippet = async (tab, name, text) => {
+    await tab.getByRole('button', { name: 'New snippet', exact: true }).click();
+    await tab.getByLabel('Snippet name').fill(name);
+    await tab.getByLabel('Snippet text').fill(text);
+    await tab.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  };
+  await createSnippet(A, 'qa-first', 'original');
+  await A.getByRole('button', { name: 'Edit /qa-first' }).click();
+  await A.getByLabel('Snippet text').fill('first edit');
+  await A.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await B.getByText('first edit', { exact: true }).waitFor({ timeout: 5000 });
+  await createSnippet(B, 'qa-second', 'independent write');
+  await A.getByText('independent write', { exact: true }).waitFor();
+  await A.reload();
+  await A.click('#dck-fab');
+  await A.getByRole('tab', { name: /Snippets/ }).click();
+  await A.getByRole('button', { name: 'Edit /qa-first' }).click();
+  assert.equal(await A.getByLabel('Snippet text').inputValue(), 'first edit');
+  await A.getByRole('button', { name: 'Cancel', exact: true }).click();
+  ok('first snippet edit survives a write from another tab and a reload');
+
+  for (const tab of [A, B]) await tab.getByRole('tab', { name: /Prompts/ }).click();
+  await A.getByRole('button', { name: 'New prompt', exact: true }).click();
+  await A.getByLabel('Prompt name').fill('QA toggle');
+  await A.getByLabel('Prompt text').fill('QA prompt');
+  await A.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await A.getByLabel('Enable QA toggle prompt').uncheck();
+  await B.waitForFunction(() => document.querySelector('[aria-label="Enable QA toggle prompt"]')?.checked === false);
+  await A.reload();
+  await A.click('#dck-fab');
+  assert.equal(await A.getByLabel('Enable QA toggle prompt').isChecked(), false);
+  ok('first prompt toggle reaches the other tab and survives reload');
   await ctx.close();
 }
 

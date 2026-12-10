@@ -16,7 +16,7 @@ async function boot(stored, memories, opts) {
   const w = dom.window;
   const saved = {};
   w.chrome = { runtime: {}, storage: { local: {
-    get: (keys, cb) => (opts.get ? opts.get(cb, w.chrome) : cb({ dck_settings: stored, dck_memories: memories || [] })),
+    get: (keys, cb) => (opts.get ? opts.get(cb, w.chrome) : cb(JSON.parse(JSON.stringify({ dck_settings: stored, dck_memories: memories || [], ...saved })))),
     set: (o, cb) => (opts.set ? opts.set(o, cb, w.chrome) : (Object.assign(saved, o), cb && cb())),
   } } };
   scripts.forEach((s) => w.eval(s));
@@ -84,6 +84,115 @@ const hidden = { showInjected: false, defaultEnabled: false, visualsPrompt: fals
     Array.from(a.drawer.querySelectorAll('.dck-acchead')).find((h) => h.textContent.startsWith('Diagnostics')).click();
     assert.ok(/last write failed: QUOTA_BYTES/.test(a.drawer.textContent), 'Diagnostics shows the error');
     ok('failed storage write: toast and Diagnostics row');
+  }
+  // A detached composer is not an acknowledgement and must never receive a retry.
+  {
+    const a = await boot(hidden);
+    let clicks = 0;
+    a.doc.getElementById('send').addEventListener('click', () => clicks++);
+    a.ta.addEventListener('keydown', () => a.ta.replaceWith(a.doc.createElement('textarea')), {once:true});
+    a.type(a.ta, 'hello');
+    a.key(a.ta, 'Enter');
+    await sleep(5500);
+    assert.strictEqual(clicks, 0, 'no fallback click after composer replacement');
+    assert.ok(/not confirmed/.test(a.toastText()), a.toastText());
+    assert.ok(!Object.keys(a.saved.dck_counts || {}).length, 'no phantom message counted');
+    ok('replaced composer does not confirm or retry a send');
+  }
+  // A later unrelated save must retry the original failed write.
+  {
+    const disk = { dck_settings: {}, dck_memories: [] };
+    let fail = true;
+    const a = await boot({}, [], {
+      get: cb => cb(JSON.parse(JSON.stringify(disk))),
+      set: (o, cb, c) => {
+        if (fail) { fail = false; c.runtime.lastError = {message:'temporary failure'}; cb(); delete c.runtime.lastError; return; }
+        Object.assign(disk, JSON.parse(JSON.stringify(o))); if(cb) cb();
+      },
+    });
+    a.doc.getElementById('dck-fab').click();
+    [...a.drawer.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Settings')).click();
+    [...a.drawer.querySelectorAll('.dck-acchead')].find(h=>h.textContent.startsWith('Messages')).click();
+    const toggle = label => {
+      const input = a.drawer.querySelector('input[aria-label="'+label+'"]');
+      assert.ok(input,label); input.click();
+    };
+    toggle('Next-message summary');
+    await sleep(100);
+    assert.ok(/Could not save/.test(a.toastText()));
+    toggle('Collapse reasoning');
+    await sleep(100);
+    assert.strictEqual(disk.dck_settings.showSummary,false,'first edit retried');
+    assert.strictEqual(disk.dck_settings.collapseThinking,true,'second edit retained');
+    ok('failed write is retried before an unrelated later save');
+  }
+  // Drive acknowledgements explicitly: an edit during a failed write must
+  // wake the drain once, and persistent failure must leave it idle for retry.
+  {
+    const disk = {dck_settings:{}, dck_memories:[]};
+    const writes = [];
+    const a = await boot({}, [], {
+      get: cb => cb(JSON.parse(JSON.stringify(disk))),
+      set: (obj, cb, chrome) => writes.push({obj, finish(error) {
+        if (error) chrome.runtime.lastError = {message:error};
+        else Object.assign(disk, JSON.parse(JSON.stringify(obj)));
+        cb(); delete chrome.runtime.lastError;
+      }}),
+    });
+    a.doc.getElementById('dck-fab').click();
+    [...a.drawer.querySelectorAll('[role=tab]')].find(t => t.textContent.startsWith('Settings')).click();
+    [...a.drawer.querySelectorAll('.dck-acchead')].find(h => h.textContent.startsWith('Messages')).click();
+    const toggle = label => a.drawer.querySelector('input[aria-label="' + label + '"]').click();
+    toggle('Next-message summary');
+    await sleep(0);
+    toggle('Collapse reasoning');
+    assert.equal(writes.length, 1);
+    writes[0].finish('offline');
+    await sleep(0);
+    assert.equal(writes.length, 2, 'second save retries the failed head');
+    writes[1].finish('still offline');
+    await sleep(0);
+    assert.equal(writes.length, 2, 'persistent failure does not spin');
+    assert.deepEqual(disk.dck_settings, {});
+    toggle('Next-message summary');
+    await sleep(0);
+    assert.equal(writes.length, 3);
+    assert.equal(writes[2].obj.dck_settings.showSummary, true);
+    assert.equal(writes[2].obj.dck_settings.collapseThinking, true);
+    writes[2].finish();
+    await sleep(0);
+    assert.equal(disk.dck_settings.showSummary, true);
+    assert.equal(disk.dck_settings.collapseThinking, true);
+    assert.equal(writes.length, 3, 'all failed edits recovered in one acknowledged write');
+    ok('overlapping saves retry in order, stop on persistent failure, and recover');
+  }
+  {
+    const disk = {dck_settings:{prompts:[{id:'p',name:'Rule',text:'short'}]}};
+    const attempts = [];
+    const a = await boot({}, [], {
+      get: cb => cb(JSON.parse(JSON.stringify(disk))),
+      set: (obj, cb, chrome) => {
+        const text = obj.dck_settings.prompts[0].text;
+        attempts.push(text);
+        if (text.length > 8) chrome.runtime.lastError = {message:'QUOTA_BYTES'};
+        else Object.assign(disk, JSON.parse(JSON.stringify(obj)));
+        cb(); delete chrome.runtime.lastError;
+      },
+    });
+    a.doc.getElementById('dck-fab').click();
+    const edit = text => {
+      a.drawer.querySelector('[aria-label="Edit Rule prompt"]').click();
+      a.drawer.querySelector('[aria-label="Prompt text"]').value = text;
+      [...a.drawer.querySelectorAll('[role=dialog] button')].find(b => b.textContent === 'Save').click();
+    };
+    edit('too long for this quota');
+    await sleep(0);
+    assert.equal(disk.dck_settings.prompts[0].text, 'short');
+    edit('fits now');
+    await sleep(0);
+    assert.deepEqual(attempts, ['too long for this quota', 'fits now']);
+    assert.equal(disk.dck_settings.prompts[0].text, 'fits now');
+    ok('a corrective edit recovers from a size-dependent quota failure');
   }
   // storage that errors on load, or hands back nothing, still boots
   {

@@ -4,7 +4,7 @@ A local-first toolkit for **DeepSeek Chat**. Add reusable prompts, lightweight m
 
 DeepSeek Kit is an independent, community-made browser extension. It is not affiliated with or endorsed by DeepSeek.
 
-> **Current version:** 0.24.1
+> **Current version:** 0.24.2
 >
 > **Compatibility:** Chrome and Chromium-based browsers (including Edge and Brave), Chrome 105+
 
@@ -13,7 +13,7 @@ DeepSeek Kit is an independent, community-made browser extension. It is not affi
 | Area | What you get |
 | --- | --- |
 | **Prompts** | A built-in baseline prompt plus as many custom prompts as you want. Schedule each for the first message, every *N* messages, or every message. |
-| **Memory** | Small notes that are always included, included with the first message of a chat, or included when a matching key is mentioned. Group notes by category and set a per-message token budget. |
+| **Memory** | Active notes are included with the first message of each new chat. Group notes by category and optionally enable automatic memory saving. |
 | **Snippets** | Reusable text with slash-command autocomplete. Type `/` in the composer to search, navigate, and insert a snippet. |
 | **Context controls** | See what will be added to your next message, preview it, or insert it immediately. Choose whether inserted context stays visible for review or is hidden and sent automatically. |
 | **Code blocks** | Collapse long blocks (or every block), show line numbers, preview Markdown, and collect multiple code blocks into a ZIP. |
@@ -154,7 +154,7 @@ The built-in **Questions** prompt encourages forms when several related decision
 
 ## Follow-up suggestions
 
-DeepSeek can put one to three follow-up offers in a `dck-followups` fence. Each object has a `label` (visible offer), `query` (the full message to send), and optional `button` (defaults to Yes). Earlier arrays of strings still work. Kit prefers one useful next step and displays each offer as a separate row below the reply.
+DeepSeek can put one to three follow-up offers in a `dck-followups` fence. Each object has a `label` (visible offer), `query` (the full message to send), and optional `button`. If the button text is missing, invalid, or longer than 24 characters, Kit displays **Yes** and keeps the original query. Earlier arrays of strings still work. Kit prefers one useful next step and displays each offer as a separate row below the reply.
 
 Clicking a button sends its query through the normal composer; hovering over it reveals the query. Kit protects existing drafts and recognized pending file attachments. In Visible mode, due context still requires review before you send. A cancelled or failed send does not permanently consume the suggestion.
 
@@ -237,9 +237,11 @@ A new installation starts with the Default prompt and no snippets or notes.
 
 Existing installations keep their own prompts, memories, snippets, and code-block settings when updated. Settings are migrated as needed; your own content is never replaced.
 
-Data from the 0.3 and 0.4 settings formats is migrated automatically. Existing notes remain enabled, and the memory token budget defaults to unlimited.
+Data from the 0.3 and 0.4 settings formats is migrated automatically. Existing active notes stay active; previously disabled notes stay inactive. Legacy per-note schedules and token budgets are no longer used.
 
-If the extension is open in multiple DeepSeek tabs, a save in one tab is picked up by the others.
+If the extension is open in multiple DeepSeek tabs, independent prompt and snippet edits carry across tabs. If another tab changes or deletes the item you are editing, Kit keeps your draft open. Copy anything you want to keep, then cancel and reopen the current item if it still exists.
+
+If a settings or note save fails, keep that tab open. Make another save in the same tab to retry the pending edits before reloading. If storage is full, you can shorten or remove an item as part of that retry.
 
 ## Known limitations
 
@@ -275,7 +277,7 @@ The suite covers pure logic, DeepSeek page finders, UI behavior, question forms,
 | --- | --- |
 | `manifest.json` | Manifest V3 configuration and content-script loading order |
 | `content.js` | Extension runtime, panel UI, storage, context insertion, and feature coordination |
-| `lib.js` | Pure logic: settings migration, schedules, variables, memory budgeting, snippets, and ZIP creation |
+| `lib.js` | Pure logic: settings migration, schedules, variables, first-message memory selection, snippets, and ZIP creation |
 | `site.js` | DeepSeek-specific DOM finders and diagnostics probes |
 | `tables.js` | Native Markdown table sorting and export |
 | `ask.js` | Parsing and rendering interactive question forms |

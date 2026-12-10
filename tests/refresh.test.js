@@ -170,6 +170,47 @@ const settings = () => ({
     console.log('ok  two tabs on two chats keep each other\'s counts');
   }
 
+  // Exercise editor closures and storage notifications with two actual runtime instances.
+  {
+    const disk = {dck_settings: {...settings(), snippets:[{id:'s',name:'sample',text:'old'}]}};
+    const options = {sync:true, locks:true};
+    const a = await boot('https://chat.deepseek.com/', disk, options);
+    const b = await boot('https://chat.deepseek.com/', disk, options);
+    const button = (tab, label) => [...tab.w.document.querySelectorAll('button')].find(el =>
+      el.getAttribute('aria-label') === label || el.textContent.trim() === label);
+    const click = (tab, label) => button(tab, label).click();
+    for (const tab of [a,b]) tab.w.document.getElementById('dck-fab').click();
+    click(a, 'Edit First only prompt');
+    const draft = a.w.document.querySelector('[aria-label="Prompt text"]');
+    draft.value = 'typed but not saved';
+    b.w.document.querySelector('[aria-label="Enable Every 3 prompt"]').click();
+    await buses.get(disk).lockTail.p;
+    assert.ok(draft.isConnected);
+    assert.equal(draft.value, 'typed but not saved');
+    const snippets = [...b.w.document.querySelectorAll('[role=tab]')].find(el => el.textContent.startsWith('Snippets'));
+    snippets.click();
+    click(b, 'Edit /sample');
+    b.w.document.querySelector('[aria-label="Snippet text"]').value = 'other tab';
+    let writes = 0;
+    buses.get(disk).push(changes => { if (changes.dck_rev) writes++; });
+    click(a, 'Save'); click(b, 'Save');
+    await buses.get(disk).lockTail.p;
+    await sleep(0);
+    assert.equal(writes, 2, 'one revision per save, including own notifications');
+    assert.equal(disk.dck_settings.prompts[0].text, 'typed but not saved');
+    assert.equal(disk.dck_settings.prompts[1].enabled, false);
+    assert.equal(disk.dck_settings.snippets[0].text, 'other tab');
+    click(a, 'Edit First only prompt');
+    a.w.document.querySelector('[aria-label="Prompt text"]').value = 'keep for copying';
+    click(b, 'Prompts'); click(b, 'Edit First only prompt'); click(b, 'Delete');
+    await buses.get(disk).lockTail.p;
+    click(a, 'Save');
+    assert.equal(a.w.document.querySelector('[aria-label="Prompt text"]').value, 'keep for copying');
+    assert.ok(!disk.dck_settings.prompts.some(row => row.id === 'f'));
+    assert.equal(writes, 3, 'stale Save issues no write');
+    console.log('ok  cross-tab editors preserve drafts, independent saves and deletions without echoes');
+  }
+
   // 7. Reset in one tab is not undone by another tab that still holds old counts
   {
     const disk = { dck_settings: settings(), dck_counts: { '/a/chat/s/old': 4 } };
@@ -341,6 +382,33 @@ const settings = () => ({
     console.log('ok  rapid consecutive sends are counted independently');
   }
 
+  // Replacing a draft after an ignored Enter is not evidence that it left.
+  {
+    const route = '/a/chat/s/superseded';
+    const disk = {dck_settings: settings(), dck_counts: {[route]: 2}};
+    const a = await boot('https://chat.deepseek.com' + route, disk);
+    a.type('ignored'); a.enter();
+    a.type('replacement'); a.enter(); a.type('');
+    await sleep(200);
+    assert.equal(disk.dck_counts[route], 3);
+  }
+  // A full rerender may rebuild historical bubbles as well as the composer.
+  {
+    const route = '/a/chat/s/remount';
+    const disk = {dck_settings: settings(), dck_counts: {[route]: 2}};
+    const a = await boot('https://chat.deepseek.com' + route, disk);
+    const chat = a.w.document.getElementById('chat');
+    chat.innerHTML = '<div data-role="user">repeat</div>';
+    a.type('repeat'); a.enter();
+    a.ta.replaceWith(a.ta.cloneNode());
+    chat.innerHTML = '<div data-role="user">repeat</div><div data-role="assistant">repeat</div>';
+    await sleep(200);
+    assert.equal(disk.dck_counts[route], 2);
+    chat.insertAdjacentHTML('beforeend', '<div data-role="user">repeat</div>');
+    await sleep(200);
+    assert.equal(disk.dck_counts[route], 3);
+  }
+
   // 16. Automatic (hidden) send: the fallback click is dropped when you change the draft or move to another chat
   {
     const disk = { dck_settings: hiddenSettings() };
@@ -444,6 +512,23 @@ const settings = () => ({
     v.w.document.getElementById('toolbar').dispatchEvent(new v.w.MouseEvent('click', { bubbles: true, cancelable: true }));
     assert.strictEqual(v.ta.value, 'hello', 'visible mode: nothing inserted either');
     console.log('ok  unrelated toolbar clicks never insert context or press Enter');
+  }
+
+  // A reset missed by onChanged can first be discovered in the locked read.
+  // The discarded increment must not make the next scheduled prompt due.
+  {
+    const route = '/a/chat/s/missed-reset';
+    const disk = {dck_settings:{...settings(), showInjected:true, prompts:[
+      {id:'two', name:'Every two', text:'Every second', enabled:true, schedule:'every', everyN:2}
+    ]}};
+    const a = await boot('https://chat.deepseek.com' + route, disk, {locks:true});
+    disk.dck_counts_gen = 'remote-reset';
+    a.type('sent before reset'); a.enter(); a.type('');
+    await Promise.resolve(); // the count queue acquires its lock in a microtask
+    await buses.get(disk).lockTail.p;
+    a.type('after reset'); a.enter();
+    assert.equal(a.ta.value, 'after reset', 'unknown existing chat resumes at count one');
+    assert.equal(disk.dck_counts, undefined);
   }
 
   // 21. Reset all in one tab cancels increments another tab has counted but not saved yet

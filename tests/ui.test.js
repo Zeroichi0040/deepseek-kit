@@ -20,8 +20,8 @@ async function boot(stored, memories) {
   w.chrome = {
     storage: {
       local: {
-        get: (keys, cb) => cb({ dck_settings: stored, dck_memories: memories || [] }),
-        set: (o) => Object.assign(saved, o),
+        get: (keys, cb) => cb(JSON.parse(JSON.stringify({ dck_settings: stored, dck_memories: memories || [], ...saved }))),
+        set: (o, cb) => { Object.assign(saved, JSON.parse(JSON.stringify(o))); if (cb) cb(); },
       },
     },
   };
@@ -61,7 +61,9 @@ async function boot(stored, memories) {
   // ---------- 1. Legacy settings are migrated; drawer shell ----------
   {
     const a = await boot({ systemPrompt: 'Answer in French', mode: 'first', multiPrompt: false });
+    await sleep(0);
     assert.ok(a.saved.dck_settings && !('systemPrompt' in a.saved.dck_settings), 'migrated shape written back');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.prompts[0].text, 'Answer in French');
     a.doc.getElementById('dck-fab').click();
     assert.ok(a.drawer.classList.contains('open'));
@@ -98,10 +100,12 @@ async function boot(stored, memories) {
     a.btn('Hidden').click();
     assert.strictEqual(a.drawer.querySelector('textarea[aria-label="Prompt text"]').value, 'unsaved draft', 'switching visibility keeps an open editor');
     a.btn('Cancel').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.showInjected, false, 'hidden persisted');
     assert.strictEqual(a.btn('Hidden').getAttribute('aria-pressed'), 'true');
     assert.ok(a.doc.getElementById('dck-chips').textContent.includes('Hidden'), 'chip note shows Hidden');
     a.btn('Visible').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.showInjected, true);
 
     a.tab('Settings').click();
@@ -118,28 +122,37 @@ async function boot(stored, memories) {
     assert.ok(a.text().includes('Export') && a.text().includes('Import'));
     acc('Code blocks').click();
     a.toggle('Collapse long blocks');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseLong, false, 'on for a new install, so the first click turns it off');
     a.toggle('Collapse long blocks');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseLong, true);
     acc('Messages').click();
     a.toggle('Next-message summary');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.showSummary, false);
     assert.strictEqual(a.doc.getElementById('dck-strip').style.display, 'none', 'strip hidden');
     a.toggle('Chips in the toolbar');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.showChips, false);
     assert.strictEqual(a.doc.getElementById('dck-chips').style.display, 'none');
     assert.ok(!a.doc.documentElement.hasAttribute('data-dck-fold'), 'fold is off by default');
     a.toggle('Collapse reasoning');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseThinking, true);
     assert.ok(a.doc.documentElement.hasAttribute('data-dck-fold'), 'fold attribute set on <html>');
     a.toggle('Collapse reasoning');
     assert.ok(!a.doc.documentElement.hasAttribute('data-dck-fold'), 'fold attribute removed again');
     a.toggle('Insert context on Enter');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.autoInsertOnEnter, false);
     // Reset all
     a.btn('Reset all').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.showSummary, true, 'reset restored defaults');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.snippets.length, 0, 'reset leaves no snippets');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_memories.length, 0, 'and no notes');
     console.log('ok  visibility switch + settings + reset');
   }
@@ -147,6 +160,7 @@ async function boot(stored, memories) {
   // ---------- 3b. No starter content: a new install is empty, and the old seeded flag is dropped ----------
   {
     const a = await boot(undefined); // nothing stored: a new install
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings, undefined, 'nothing is written on first run');
     assert.ok(!/\d/.test(a.tab('Snippets').textContent) && !/\d/.test(a.tab('Memory').textContent), 'no snippets, no notes');
     a.tab('Settings').click();
@@ -155,6 +169,7 @@ async function boot(stored, memories) {
     // an install that has the old flag and its own snippet keeps the snippet, loses the flag
     const c = await boot({ starterSeeded: true, snippets: [{ id: 's1', name: 'summarize', text: 'mine' }] });
     assert.ok(c.tab('Snippets').textContent.includes('1'), 'own snippet kept');
+    await sleep(0);
     assert.ok(!('starterSeeded' in c.saved.dck_settings), 'old flag removed');
     console.log('ok  no starter content');
   }
@@ -229,6 +244,7 @@ async function boot(stored, memories) {
     nodes.forEach((hd) => { hd.click(); a.key(hd, 'Enter'); a.key(hd, ' '); });
     assert.ok(nodes.every((el) => el.isConnected), 'headings are not re-rendered by clicks');
     assert.strictEqual(openNames().length, 0, 'clicking a heading opens nothing');
+    await sleep(0);
     assert.strictEqual(JSON.stringify(a.saved), savedBefore, 'clicking a heading saves nothing');
     head('Messages').click();
     headings().forEach((hd) => hd.click());
@@ -254,12 +270,15 @@ async function boot(stored, memories) {
     head('Messages').click();
     assert.ok(a.text().includes('Send answers straight away') && !a.text().includes('Draw question forms') && !a.text().includes('Ask the model for them'), 'Messages content');
     a.toggle('Send answers straight away');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.askAutoSend, false);
+    await sleep(0);
     assert.ok(!('askEnabled' in a.saved.dck_settings), 'no askEnabled setting is stored');
     // the sections themselves still work: Visuals opens and saves
     head('Visuals').click();
     assert.ok(a.text().includes('Draw charts and widgets') && !a.text().includes('Send answers straight away'), 'Visuals content, Messages closed');
     a.toggle('Draw charts and widgets');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.visualsEnabled, false);
     assert.deepStrictEqual(layout(), EXPECTED, 'layout survives saving a setting');
     console.log('ok  Settings categories');
@@ -348,10 +367,12 @@ async function boot(stored, memories) {
     info('Collapse long blocks').click();
     // 4/8: switches work on their own, help state unaffected, and the dynamic threshold follows the setting
     a.toggle('Collapse long blocks');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseLong, false);
     assert.ok(!panel('Collapse long blocks').hidden, 'toggling the switch leaves the panel as it was');
     const lnBefore = rowOf('Line numbers').querySelector('input').checked;
     a.toggle('Line numbers');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.lineNumbers, !lnBefore, 'a switch still flips its own setting');
     head('Code blocks').click();
 
@@ -373,12 +394,17 @@ async function boot(stored, memories) {
   // ---------- 3g. A profile whose only obsolete key is askEnabled is cleaned in storage at load ----------
   {
     const a = await boot({ askEnabled: false, showSummary: false });
+    await sleep(0);
     assert.ok(a.saved.dck_settings, 'the migrated settings are written back without any other change');
+    await sleep(0);
     assert.ok(!('askEnabled' in a.saved.dck_settings), 'askEnabled is gone from what was stored');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.showSummary, false, 'the person\'s other settings are kept');
     const b = await boot({ askEnabled: false });
+    await sleep(0);
     assert.ok(b.saved.dck_settings && !('askEnabled' in b.saved.dck_settings), 'askEnabled alone is enough to trigger the write');
     const c = await boot({ showSummary: false });
+    await sleep(0);
     assert.ok(!c.saved.dck_settings, 'a profile with nothing obsolete is not rewritten at load');
     console.log('ok  askEnabled migration is persisted');
   }
@@ -400,24 +426,31 @@ async function boot(stored, memories) {
     assert.ok(!cb('Collapse long blocks').disabled && !rowOf('Collapse long blocks').classList.contains('dck-disabled'), 'usable at first');
     assert.ok(!lines().disabled && lines().value === '20', 'limit shows the default of 20');
     setLines('35');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseLines, 35, 'the limit is saved');
     assert.strictEqual(lines().value, '35');
     setLines('1');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseLines, 3, 'the limit never goes below 3 (shorter blocks have no collapse control)');
     assert.strictEqual(lines().value, '3');
     setLines('0');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseLines, 3, 'zero is clamped to the minimum rather than treated as invalid');
     assert.strictEqual(lines().value, '3');
     setLines('abc');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseLines, 20, 'junk falls back to the default');
     setLines('12');
 
     // Always collapse on: Collapse long blocks and the limit grey out, without losing their values
     a.toggle('Always collapse');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseAlways, true);
     assert.ok(cb('Collapse long blocks').disabled && rowOf('Collapse long blocks').classList.contains('dck-disabled'), 'Collapse long blocks is greyed out');
     assert.ok(lines().disabled && rowOf('Lines before collapsing').classList.contains('dck-disabled'), 'the limit is greyed out too');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseLong, true, 'its own setting is left alone');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseLines, 12, 'and so is the limit');
     assert.ok(!cb('Always collapse').disabled, 'Always collapse itself stays usable');
 
@@ -427,11 +460,13 @@ async function boot(stored, memories) {
 
     // Always collapse off: everything is usable again
     a.toggle('Always collapse');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseAlways, false);
     assert.ok(!cb('Collapse long blocks').disabled && !lines().disabled && !rowOf('Collapse long blocks').classList.contains('dck-disabled'), 'usable again');
 
     // with Collapse long blocks itself off, the limit has nothing to do and greys out
     a.toggle('Collapse long blocks');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.collapseLong, false);
     assert.ok(lines().disabled, 'the limit is idle while Collapse long blocks is off');
     a.toggle('Collapse long blocks');
@@ -445,6 +480,7 @@ async function boot(stored, memories) {
     assert.ok(a.text().includes('Every 5 messages') && a.text().includes('First message'));
     // toggle a prompt off -> strip drops it
     a.toggle('Enable Concise tone prompt');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.prompts[0].enabled, false);
     assert.ok(!a.doc.getElementById('dck-strip').textContent.includes('Concise tone'), 'strip drops disabled prompt');
     a.toggle('Enable Concise tone prompt');
@@ -459,19 +495,25 @@ async function boot(stored, memories) {
     ta.value = 'Be very brief';
     a.drawer.querySelector('input[aria-label="Prompt name"]').value = 'Short';
     a.btn('Save').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.prompts[0].name, 'Short');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.prompts[0].text, 'Be very brief');
     // Cancel must not create an entry; save creates one, and it can be deleted.
     a.btn('New prompt').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.prompts.length, 1);
     a.btn('Cancel').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.prompts.length, 1);
     a.btn('New prompt').click();
     a.drawer.querySelector('input[aria-label="Prompt name"]').value = 'Temporary';
     a.btn('Save').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.prompts.length, 2);
     a.btn('Edit Temporary prompt').click();
     a.btn('Delete').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.prompts.length, 1);
     // built-in default: edit then reset
     a.btn('Edit Default prompt').click();
@@ -479,10 +521,12 @@ async function boot(stored, memories) {
     assert.ok(dta.value.includes('honesty and safety'));
     dta.value = 'My default';
     a.btn('Save').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.defaultText, 'My default');
     assert.ok(a.text().includes('Customized'));
     a.btn('Edit Default prompt').click();
     a.btn('Reset to built-in').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.defaultText, '');
     assert.ok(a.text().includes('Built-in'));
     console.log('ok  prompts tab');
@@ -509,8 +553,11 @@ async function boot(stored, memories) {
     q('select[aria-label="Category"]').value='About me';
     assert.ok(!q('[aria-label="When to include"]'));
     a.btn('Save').click();
+    await sleep(0);
     assert.ok(a.saved.dck_memories[0].id);
+    await sleep(0);
     assert.strictEqual(a.saved.dck_memories[0].importance,'first');
+    await sleep(0);
     assert.strictEqual(a.saved.dck_memories[0].category,'About me');
     assert.ok(q('.dck-memory-row'));
     assert.ok(!q('[aria-label="Enable my city"]'));
@@ -523,12 +570,14 @@ async function boot(stored, memories) {
     q('input[aria-label="Title"]').value='home city';
     q('textarea[aria-label="Memory"]').value='Example City';
     a.btn('Save').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_memories[0].key,'home city');
     q('[aria-label="Search memories"]').value='';
     q('[aria-label="Search memories"]').dispatchEvent(new a.w.Event('input',{bubbles:true}));
-    a.toggle('Use memory');assert.strictEqual(a.saved.dck_settings.memoryEnabled,false);
+    a.toggle('Use memory');await sleep(0);assert.strictEqual(a.saved.dck_settings.memoryEnabled,false);
     assert.ok(!q('[aria-label="Automatically save memories"]'));
     a.toggle('Use memory');a.btn('Edit home city').click();a.btn('Delete').click();
+    await sleep(0);
     assert.strictEqual(JSON.stringify(a.saved.dck_memories),'[]');
   }
   {
@@ -536,9 +585,12 @@ async function boot(stored, memories) {
     a.tab('Memory').click();
     assert.ok(a.drawer.querySelector('.dck-memory-row.inactive'));
     a.btn('Edit intro').click();a.btn('Save').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_memories[0].enabled,false);
     a.btn('Edit intro').click();a.btn('Restore').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_memories[0].enabled,true);
+    await sleep(0);
     assert.strictEqual(a.saved.dck_memories[0].importance,'first');
   }
 
@@ -558,6 +610,7 @@ async function boot(stored, memories) {
     a.btn('New snippet').click();
     a.btn('Cancel').click();
     a.btn('New snippet').click();
+    await sleep(0);
     assert.ok(!a.saved.dck_settings || a.saved.dck_settings.snippets.length === 2, 'creation is deferred until Save');
     const nm = a.drawer.querySelector('input[aria-label="Snippet name"]');
     const tx = a.drawer.querySelector('textarea[aria-label="Snippet text"]');
@@ -570,7 +623,9 @@ async function boot(stored, memories) {
     Array.from(a.drawer.querySelectorAll('.dck-vchip')).find((b) => b.textContent === '{{selection}}').click();
     assert.strictEqual(tx.value, 'Write a commit message for: {{selection}}');
     a.btn('Save').click();
+    await sleep(0);
     assert.strictEqual(a.saved.dck_settings.snippets.length, 3);
+    await sleep(0);
     const saved = a.saved.dck_settings.snippets[0];
     assert.strictEqual(saved.name, 'commit-message');
     assert.strictEqual(saved.text, 'Write a commit message for: {{selection}}');
@@ -701,20 +756,29 @@ async function boot(stored, memories) {
     const backup = { memories: [{ key: 'replacement', value: 'new' }] };
     await select({ settings: { enabled: 'invalid' }, memories: [] });
     assert.equal(confirmations, 0, 'invalid backup never prompts');
+    await sleep(0);
     assert.ok(!a.saved.dck_settings, 'invalid backup never writes');
     await select(backup);
     assert.equal(confirmations, 1, 'valid backup prompts');
+    await sleep(0);
     assert.ok(!a.saved.dck_settings, 'cancelled backup never writes');
     approve = true;
     await select(backup); // same selection after cancellation
     assert.equal(confirmations, 2);
+    await sleep(0);
     assert.equal(a.saved.dck_memories[0].key, 'replacement');
+    await sleep(0);
     assert.equal(a.saved.dck_settings.prompts[0].text, 'keep');
+    await sleep(0);
     assert.equal(a.saved.dck_settings.snippets[0].text, 'keep');
+    await sleep(0);
     assert.equal(a.saved.dck_settings.enabled, true);
     await select({ settings: { enabled: false, prompts: [{ name: 'New', text: 'new' }] } });
+    await sleep(0);
     assert.equal(a.saved.dck_settings.enabled, false);
+    await sleep(0);
     assert.equal(a.saved.dck_settings.prompts[0].text, 'new');
+    await sleep(0);
     assert.equal(a.saved.dck_memories[0].key, 'replacement', 'settings-only import preserves memory');
     console.log('ok  backup validation, cancellation, retry, and section replacement');
   }

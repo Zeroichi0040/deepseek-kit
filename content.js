@@ -9,7 +9,7 @@
     buildPrefix, summarize, describeSummary, memoryLabel, alreadyHasContext, stripContext, slashQuery, continueList,
     cleanSnippetName, filterSnippets, searchSnippets, describeSchedule, insertAt, defaultPromptText, newId,
     langFromClass, detectBlock, suggestFilename, uniqueName, makeZip,
-    resolveCount, addCounts, pruneCounts, MARKER_START, parseFollowups,
+    resolveCount, addCounts, pruneCounts, MARKER_START, parseFollowups, sameStoredValue,
   } = globalThis.DCK_LIB;
   const SITE = globalThis.DCK_SITE;
   const VIS = globalThis.DCK_VIS;
@@ -120,6 +120,7 @@
       if ((r && r.dck_counts_gen || '') !== gen) { // another tab did Reset all after these messages were counted here
         countGen = (r && r.dck_counts_gen) || '';
         pendingAdds = {}; pendingFresh = {};
+        inflightAdds = {}; inflightFresh = {};
         counts = viewOf(r && r.dck_counts);
         return;
       } // Reset all happened while reading: these increments belong to counts that were just wiped
@@ -149,6 +150,7 @@
   }
   function resetCounts() {
     countEpoch++;
+    newChatCount = 0;
     counts = {};
     pendingAdds = {}; pendingFresh = {};
     inflightAdds = {}; inflightFresh = {};
@@ -195,38 +197,76 @@
   function rememberRev(rev){
     myRevs.push(rev);if(myRevs.length>20)myRevs.shift();
   }
+  // Staged snapshots describe successive user edits, not successful writes. Keep
+  // each transaction until storage acknowledges it so a failed save can be retried
+  // by the next save without losing changes to unrelated notes or settings.
+  const noteQueue = [];
+  let noteDrainRunning = false;
+  let pendingSaveError = '';
+  async function drainNoteQueue() {
+    if (noteDrainRunning) return;
+    noteDrainRunning = true;
+    let attemptedLength;
+    try {
+      while (noteQueue.length) {
+        // A later edit may shrink a snapshot that previously exceeded quota.
+        // Replay failed edits in order, then persist their combined result once.
+        const batch = pendingSaveError ? noteQueue.slice() : [noteQueue[0]];
+        attemptedLength = batch.length;
+        const write = async () => {
+          const r = await storeGet(['dck_memories','dck_memory_reviewed','dck_settings']);
+          let merged = cleanMemories(r.dck_memories);
+          let mergedSettings = r.dck_settings ? migrateSettings(r.dck_settings) : null;
+          for (const op of batch) {
+            merged = op.replaceNotes ? op.desired : XM.mergeMemoryEdits(op.base, op.desired, merged, e => toast(e.message));
+            mergedSettings = op.replaceSettings || !mergedSettings ? op.nextSettings
+              : XM.mergeSettingsEdits(op.previousSettings, op.nextSettings, mergedSettings,
+                  key => toast('Concurrent edit to ' + key + ' - reopen the item and try again'));
+          }
+          const rev = batch.at(-1).rev;
+          const resetReview = batch.some(op => op.resetReview);
+          rememberRev(rev);
+          await storePut({dck_settings:mergedSettings,dck_memories:merged,dck_rev:rev,...(resetReview?{dck_memory_reviewed:[]}: {})});
+          pendingSaveError = '';
+          noteQueue.splice(0, batch.length);
+          noteSaves = noteQueue.length;
+          if (!noteSaves) {
+            const changed = !sameStoredValue(memories, merged);
+            const settingsChanged = !sameStoredValue(settings, mergedSettings);
+            if(settingsChanged)settings=mergedSettings;
+            settingsBase=clone(mergedSettings);
+            if(changed)memories=merged;
+            noteBase=clone(merged);
+            memoryReviewed=resetReview?[]:XM.xmReviewed(r.dck_memory_reviewed);
+            if (changed) xmStripDraft();
+            if (changed || settingsChanged) refreshStoredEdits();
+          }
+        };
+        if (navigator.locks?.request) await navigator.locks.request('dck_notes', write);
+        else await write();
+      }
+    } catch(e) {
+      storageFailed(e.message);
+      pendingSaveError = storage.error;
+      // Retain the failed operation and any later edits. Do not spin if storage
+      // remains unavailable. The next explicit save resumes the queue.
+      toast('Could not save (' + storage.error + '). Unsaved edits retained in this tab - make another save to retry before reloading.');
+    } finally {
+      noteDrainRunning = false;
+      // A save requested during the failed write also counts as a retry.
+      if (noteQueue.length > attemptedLength) void drainNoteQueue();
+    }
+  }
   function save(replaceNotes=false,resetReview=false,replaceSettings=false) {
-    const rev=newId();rememberRev(rev);
+    const rev=newId();
     const base=clone(noteBase), nextSettings=clone(settings), previousSettings=settingsBase||{};
     settingsBase=clone(nextSettings);
     const old=new Map(base.map(n=>[n.id,n]));
-    for(const n of memories)if(old.has(n.id)&&JSON.stringify(n)!==JSON.stringify(old.get(n.id)))n.memoryRev=newId();
+    for(const n of memories)if(old.has(n.id)&&!sameStoredValue(n, old.get(n.id)))n.memoryRev=newId();
     const desired=cleanMemories(clone(memories));noteBase=clone(desired);
-    if(!navigator.locks?.request){
-      storeSet({dck_settings:nextSettings,dck_memories:desired,dck_rev:rev,...(resetReview?{dck_memory_reviewed:[]}: {})});
-      return;
-    }
-    noteSaves++;
-    navigator.locks.request('dck_notes',async()=>{
-      const r=await storeGet(['dck_memories','dck_memory_reviewed','dck_settings']);
-      const latest=cleanMemories(r.dck_memories);
-      let merged;
-      try{merged=replaceNotes?desired:XM.mergeMemoryEdits(base,desired,latest);}
-      catch(e){toast(e.message);merged=latest;}
-      const mergedSettings=replaceSettings||!r.dck_settings||hasLegacyKeys(r.dck_settings)?nextSettings:migrateSettings(r.dck_settings);
-      if(mergedSettings!==nextSettings)for(const k of Object.keys(nextSettings))if(JSON.stringify(previousSettings[k])!==JSON.stringify(nextSettings[k]))mergedSettings[k]=nextSettings[k];
-      await storePut({dck_settings:mergedSettings,dck_memories:merged,dck_rev:rev,...(resetReview?{dck_memory_reviewed:[]}: {})});
-      if(noteSaves===1){
-        const changed=JSON.stringify(memories)!==JSON.stringify(merged);
-        const settingsChanged=JSON.stringify(settings)!==JSON.stringify(mergedSettings);
-        if(settingsChanged)settings=mergedSettings;
-        settingsBase=clone(mergedSettings);
-        if(changed)memories=merged;
-        noteBase=clone(merged);
-        memoryReviewed=resetReview?[]:XM.xmReviewed(r.dck_memory_reviewed);
-        if(changed||settingsChanged){if(!xmEnabled())xmCancel();xmStripDraft();xmRedraw();}
-      }
-    }).catch(e=>storageFailed(e.message)).finally(()=>{noteSaves--;});
+    noteQueue.push({rev,base,desired,nextSettings,previousSettings,replaceNotes,resetReview,replaceSettings});
+    noteSaves=noteQueue.length;
+    void drainNoteQueue();
   }
   // Without this, a tab opened earlier keeps its old copy of your notes and overwrites newer ones on its next save.
   function listenForOtherTabs() {
@@ -236,7 +276,11 @@
         if (area !== 'local') return;
         if (changes.dck_counts_gen) {
           const g = changes.dck_counts_gen.newValue || '';
-          if (g !== countGen) { countGen = g; pendingAdds = {}; pendingFresh = {}; } // a reset elsewhere: unsaved increments here are from before it
+          if (g !== countGen) {
+            countEpoch++; countGen = g; newChatCount = 0;
+            pendingAdds = {}; pendingFresh = {}; inflightAdds = {}; inflightFresh = {};
+            adoptCounts(changes.dck_counts?.newValue);
+          }
         }
         if (changes.dck_counts) adoptCounts(changes.dck_counts.newValue);
         if(changes.dck_memory_reviewed)memoryReviewed=XM.xmReviewed(changes.dck_memory_reviewed.newValue);
@@ -245,22 +289,25 @@
         const m = changes.dck_memories;
         if (s && s.newValue && !noteSaves) {settings=migrateSettings(s.newValue);settingsBase=clone(settings);}
         if (m && Array.isArray(m.newValue) && !noteSaves) {memories=cleanMemories(m.newValue);noteBase=clone(memories);xmStripDraft();}
-        if(!xmEnabled())xmCancel();else if(!settings.memoryAutoSave)xmAuto=null;
-        const editing = ui.editingId !== null || ui.editingSnippetId !== null || ui.editingMemory !== null || ui.categoryEdit !== null;
-        ui.editingId = null; ui.editingSnippetId = null; ui.editingMemory = null; ui.categoryEdit = null; ui.dragPrompt = null;
-        applyFold();
-        render();
-        syncAll();
-        refreshAll(true);
-        if (settings.showInjected === false) scheduleStrip([document.body]);
+        refreshStoredEdits();
         logEvent('Updated from another tab');
-        if (editing) toast('Updated from another tab - your open edit was closed');
       });
     } catch (e) { logEvent('Could not watch for changes from other tabs'); }
   }
+  function refreshStoredEdits() {
+    if (!xmEnabled()) xmCancel(); else if (!settings.memoryAutoSave) xmAuto = null;
+    ui.dragPrompt = null;
+    applyFold();
+    // Editors hold unsaved DOM values. Their Save/Delete handlers recheck the
+    // current record, and closing the editor rebuilds the drawer from storage.
+    if (!ui.drawer?.querySelector('.dck-item-overlay')) render();
+    syncAll();
+    refreshAll(true);
+    if (settings.showInjected === false) scheduleStrip([document.body]);
+  }
   function commit(replaceNotes=false,resetReview=false,replaceSettings=false) {
     if(!xmEnabled())xmCancel();else if(!settings.memoryAutoSave)xmAuto=null;
-    if(JSON.stringify(noteBase)!==JSON.stringify(memories))xmStripDraft();
+    if(!sameStoredValue(noteBase, memories))xmStripDraft();
     save(replaceNotes,resetReview,replaceSettings);
     applyFold(); // keeps the reasoning fold in step with the On switch and the Collapse reasoning setting
     refreshAll(true);
@@ -361,7 +408,7 @@
     return event.defaultPrevented;
   }
 
-  const boxCleared = (el) => !el.isConnected || !el.value.trim();
+  const boxCleared = (el) => !!el?.isConnected && !el.value.trim();
 
   // Polls check() every 100 ms; resolves with its first truthy value, or null once `ms` have passed.
   function waitFor(check, ms) {
@@ -404,6 +451,8 @@
     const path = location.pathname;
     const stamp = editsOf(el);
     const hadContext = alreadyHasContext(el.value);
+    const expected = messageText(el.value);
+    const oldMatches = matchingUsers(expected);
     const earlier = hiddenSends.get(el);
     const handled = pressEnter(el, !!o.skipKit);
     // The Kit's own Enter handling started a hidden send: that is this send, and the context sitting in the box
@@ -414,6 +463,13 @@
     const base = el.value;
     const state = () => {
       if (editsOf(el) !== stamp) return 'cancelled'; // you changed or deleted the draft: an empty box is then not a send
+      const currentPath = location.pathname;
+      if (currentPath !== path && !(path === '/' && newChatPath(currentPath))) return 'cancelled';
+      if (!el.isConnected || currentPath !== path) {
+        // Replacing the composer is not a send acknowledgement. Require a
+        // newly rendered matching user message, never an assistant reply.
+        return hasNewMatchingUser(expected, oldMatches) ? 'sent' : null;
+      }
       if (boxCleared(el)) return 'sent';
       if (el.value !== base) return 'cancelled';
       return null;
@@ -423,7 +479,7 @@
     if (handled) return 'unconfirmed';
     const now = state();
     if (now) return now;
-    if (location.pathname !== path) return 'cancelled'; // the fallback click would send into another chat
+    if (location.pathname !== path || !el.isConnected) return 'unconfirmed'; // never retry in a replacement composer or another chat
     if (!clickSend(el)) return 'nobutton';
     logEvent('Send: used the send button');
     return (await waitFor(state, SEND_WAIT)) || 'failed';
@@ -462,21 +518,21 @@
   // Compare the visible message rather than the inserted context (Hidden mode may have stripped it already).
   const messageText = (text) => stripContext(text).replace(/\s+/g, ' ').trim();
   const newChatPath = (path) => /^\/a\/chat\/s\/[^/]+\/?$/.test(path);
-  function finishSend(r, sent, destination, confirmAnswers = true) {
+  function finishSend(r, sent, destination) {
     if (!sends.delete(r)) return;
     if (!sent) { logEvent('Send not confirmed'); return; }
-    logEvent(confirmAnswers ? 'Send confirmed by composer/message evidence' : 'Send superseded; answers not confirmed');
-    if (confirmAnswers) (r.askEntries || []).forEach(entry => {
+    logEvent('Send confirmed by composer/message evidence');
+    (r.askEntries || []).forEach(entry => {
       if (askPending.get(entry.key) === entry) askPending.delete(entry.key);
       askMarkSent(entry.key, entry.answers);
     });
-    if (confirmAnswers && r.askEntries.length) logEvent('Question submissions confirmed: ' + r.askEntries.length);
-    if (confirmAnswers && r.followup) {
+    if (r.askEntries.length) logEvent('Question submissions confirmed: ' + r.askEntries.length);
+    if (r.followup) {
       usedFollowups.add(r.followup.key);
       if (stagedFollowup === r.followup) stagedFollowup = null;
       setFollowupButtons();
     }
-    if(confirmAnswers&&r.xm)xmArm(r.xm,destination);
+    if(r.xm)xmArm(r.xm,destination);
     if (!r.countEnabled) return;
     if (destination) addCount(destination, 1, true);
     else countSend(r.path);
@@ -493,10 +549,19 @@
       if (Object.prototype.hasOwnProperty.call(counts, path)) { finishSend(r, false); return; }
       r.destination = path;
     }
-    const expected = messageText(r.text);
-    if (expected && SITE.chatMessages().some((m) => !r.messages.has(m) && messageText(m.textContent || '') === expected)) {
+    if (hasNewMatchingUser(r.expected, r.oldMatches)) {
       finishSend(r, true, path);
     }
+  }
+  function matchingUsers(expected) {
+    if (!expected) return [];
+    return SITE.memoryUserMessages().filter(u => messageText(u.text) === expected ||
+      u.fragments.some(t => messageText(t) === expected)).map(u => u.el);
+  }
+  function hasNewMatchingUser(expected, oldMatches) {
+    // Rebuilding a historical bubble with the same text is not a new message.
+    const matches = matchingUsers(expected);
+    return matches.length > oldMatches.length && matches.some(el => !oldMatches.includes(el));
   }
   function checkSends() {
     const now = Date.now();
@@ -504,7 +569,7 @@
       const path = location.pathname;
       if (now - r.t0 >= SEND_ACK_WAIT) { finishSend(r, false); }
       else if (path !== r.path || r.destination) checkTransition(r, path);
-      else if (boxCleared(r.el)) finishSend(r, true);
+      else if (boxCleared(r.el) || (!r.el.isConnected && hasNewMatchingUser(r.expected, r.oldMatches))) finishSend(r, true);
     });
     if (!sends.size) { clearInterval(sendTimer); sendTimer = 0; }
   }
@@ -512,20 +577,24 @@
     const text = el.value;
     const path = location.pathname;
     for (const r of Array.from(sends)) {
-      if (r.el !== el) continue;
+      if (r.el !== el) {
+        if (!r.el.isConnected) finishSend(r, false);
+        continue;
+      }
       if (r.path !== path || r.destination) {
         checkTransition(r, path);
         finishSend(r, false); // a new explicit send supersedes an unresolved transition
         continue;
       }
       if (r.text === text) return; // the same send, triggered twice (Enter and a click, or Enter pressed again)
-      finishSend(r, true, undefined, false); // a superseded attempt is not proof of submitted answers
+      finishSend(r, hasNewMatchingUser(r.expected, r.oldMatches));
     }
     const askEntries = [...askPending.values()].filter(entry => entry.path === path && entry.el === el && text.includes(entry.text));
     const followup = stagedFollowup && stagedFollowup.el === el && stagedFollowup.path === path && messageText(text) === messageText(stagedFollowup.query) ? stagedFollowup : null;
     if (!countEnabled && !askEntries.length && !followup) return;
     const xm=xmTrackSend(text,path);
-    sends.add({ el, path, text, countEnabled, askEntries, xm, followup, t0: Date.now(), messages: new Set(path === '/' ? SITE.chatMessages() : []) });
+    const expected = messageText(text);
+    sends.add({ el, path, text, expected, oldMatches: matchingUsers(expected), countEnabled, askEntries, xm, followup, t0: Date.now() });
     logEvent('Send awaiting confirmation (' + askEntries.length + ' pending question form(s))');
     if (!sendTimer) sendTimer = setInterval(checkSends, 100);
   }
@@ -746,7 +815,11 @@
     true
   );
   document.addEventListener('input', (e) => {
-    if (e.target instanceof HTMLTextAreaElement && !e.target.closest('#dck-drawer, .dck-vis')) { updatePicker(); refreshAll(false); }
+    if (e.target instanceof HTMLTextAreaElement && !e.target.closest('#dck-drawer, .dck-vis')) {
+      // A page can refill the box before the acknowledgement poll observes the clear.
+      if (sends.size && boxCleared(e.target)) checkSends();
+      updatePicker(); refreshAll(false);
+    }
   }, true);
 
   // ---------- Lists in the message box: Shift+Enter continues a "1." / "-" / ">" list, on an empty item it leaves it ----------
@@ -1077,6 +1150,24 @@
     const panel = h('div', { class: 'dck-preview dck-item-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('div', { class: 'dck-head' }, h('span', { class: 'dck-title' }, title), iconBtn('close', 'Close editor', close)),
       h('div', { class: 'dck-previewbody' }, content));
+    const editState = () => {
+      if (ui.categoryEdit) return categoryNames(ui.categoryEdit.tab);
+      const builtin = Object.hasOwn(BUILTINS, ui.editingId) && BUILTINS[ui.editingId];
+      if (builtin) return [builtin.current(), settings[builtin.sched], settings[builtin.every]];
+      if (ui.editingId !== null) return settings.prompts.find(row => row.id === ui.editingId);
+      if (ui.editingSnippetId !== null) return settings.snippets.find(row => row.id === ui.editingSnippetId);
+      return memories.find(row => row.id === ui.editingMemory);
+    };
+    const original = clone(editState() ?? null);
+    panel.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button || !['Save', 'Delete', 'Restore', 'Reset to built-in'].includes(button.textContent.trim())) return;
+      const category = panel.querySelector('select[aria-label="Category"]');
+      if (!sameStoredValue(original, editState() ?? null) || (category && !categoryNames(ui.tab).includes(category.value))) {
+        event.stopImmediatePropagation();
+        toast('This item or category changed in another tab. Copy your draft and reopen the editor.');
+      }
+    }, true);
     const siblings = Array.from(drawer.children);
     siblings.forEach(el => { el.inert = true; });
     drawer.append(panel);
@@ -1236,6 +1327,7 @@
               settings[b.sched] = sched;
               settings[b.every] = n;
             } else {
+              if (!creating) p = settings.prompts.find(row => row.id === p.id);
               p.name = name.value.trim() || 'Untitled';
               p.text = text.value;
               p.schedule = sched;
@@ -1336,7 +1428,6 @@
   }
 
   // Inline memory cards share the existing note store.
-  const xmSame = (a,b) => JSON.stringify(a || null) === JSON.stringify(b || null);
   const xmReceiptKey = (name,id) => JSON.stringify([name,id]);
   function xmRememberReceipt(name,id,receipt) {
     if (xmSession !== name) return;
@@ -1535,7 +1626,7 @@
     if (!reviewed) {
       if(!targetError)actions.append(btn('Approve',()=>xmReviewProposal(item,before,p,true)));
       actions.append(btn('Dismiss',()=>xmReviewProposal(item,before,p,false)));
-    } else if (receipt && receipt.status === 'saved' && receipt.undoable && xmSame(before,receipt.after)) {
+    } else if (receipt && receipt.status === 'saved' && receipt.undoable && sameStoredValue(before,receipt.after)) {
       actions.append(btn('Undo',()=>xmUndo(item,receipt)));
     }
     const memoryName=XM.memoryTitle(before||receipt?.before||receipt?.after||{key:p.title||p.key||'Memory'});
@@ -1640,6 +1731,7 @@
         toast('A memory needs a title and a value');
         (!key.value.trim()?key:val).focus();return;
       }
+      if (!creating) m = memories.find(row => row.id === m.id);
       if(creating||key.value.trim()!==XM.memoryTitle(m))m.key=key.value.trim();
       m.value=val.value.trim();m.importance='first';
       if(restore)m.enabled=true;
@@ -1703,6 +1795,7 @@
           onclick: () => {
             const nm = cleanSnippetName(name.value);
             if (!nm) { toast('Give the snippet a name'); return; }
+            if (!creating) s = settings.snippets.find(row => row.id === s.id);
             s.name = nm; s.text = text.value; setCategory('snippets', s, cat.value); expandCategory('snippets', cat.value);
             if (creating) settings.snippets.unshift(s);
             ui.search = ''; ui.editingSnippetId = null; commit(); render();
@@ -1764,7 +1857,8 @@
     add('Visuals on page', null, vOn ? vis.list.filter((x) => x.kind !== 'ask').length + ' chart/viz block(s), ' + vis.list.filter((x) => x.kind !== 'ask' && x.rendered).length + ' drawn, ' + vis.list.filter((x) => x.kind !== 'ask' && x.error).length + ' with an error' : 'off');
     add('Question forms', null, vis.list.filter((x) => x.kind === 'ask').length + ' on this page, ' + vis.list.filter((x) => x.kind === 'ask' && x.error).length + ' with an error, ' + [...askPending.values()].filter(entry => entry.path === location.pathname).length + ' pending submission(s)');
     add('Send tracking', null, sends.size + ' awaiting confirmation');
-    add('Storage', storage.error ? false : null, storage.error ? 'last write failed: ' + storage.error : 'writes OK');
+    const error = pendingSaveError || storage.error;
+    add('Storage', error ? false : null, error ? 'last write failed: ' + error : 'writes OK');
     add('Hidden-mode cleanup', null, !settings.enabled ? 'off (Kit is disabled)' : hidden ? 'on, ' + diag.stripped + ' block(s) hidden this session' : 'off (context is Visible)');
     const toolsState = settings.codeTools === false ? 'tools off' : 'tools on';
     add('Code block headers', settings.codeTools === false || !p.codeBlocks ? null : p.codeHeaders === p.codeBlocks, p.codeBlocks + ' code block(s), ' + p.codeHeaders + ' with a Copy button found, ' + toolsState);
