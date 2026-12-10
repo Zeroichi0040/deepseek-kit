@@ -13,7 +13,14 @@ globalThis.DCK_VEGA_RUNTIME = {
     const view = new vega.View(vega.parse(compiled,null,{ast:true}),{
       renderer:'none',expr:expressionInterpreter,loader
     });
-    try { await view.runAsync(); return await view.toSVG(); }
+    try {
+      await view.runAsync();
+      const domain = spec.encoding?.x?.scale?.domain;
+      const x = Array.isArray(domain) ? view.scale('x') : null;
+      const positions = Array.isArray(domain) && typeof x === 'function'
+        ? domain.map(id => x(id) + (typeof x.bandwidth === 'function' ? x.bandwidth()/2 : 0)) : null;
+      return {svg:await view.toSVG(),positions,width:view.width(),height:view.height()};
+    }
     finally { view.finalize(); }
   }
 };

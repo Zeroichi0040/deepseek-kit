@@ -22,3 +22,13 @@ assert.notEqual(chart('bar',s,{labels:['A','A']}).encoding.x.sort[0],chart('bar'
 const malicious=chart('bar',[{values:[1],name:'<script>alert(1)</script>'}],{labels:['https://example.com/x']});
 assert.ok(!malicious.data.url && !malicious.encoding.href);
 console.log('Vega-Lite adapter fixtures passed');
+const collision=chart('bar',[{name:'Same',values:[1,2]},{name:'Same',values:[3,4]},{name:'Same (1)',values:[5,6]}]);
+assert.equal(new Set(collision.data.values.map(r=>r.series)).size,3);
+assert.equal(new Set(collision.data.values.map(r=>r.seriesLabel)).size,3);
+assert.equal(collision.encoding.xOffset.scale.domain.length,3);
+assert.equal(chart('bar',[{values:[1e12,2e12]}]).encoding.y.axis.format,'~s');
+const crowded=chart('line',[{values:Array.from({length:500},(_,i)=>i)}],{labels:Array.from({length:500},(_,i)=>'P'+i)});
+assert.ok(crowded.encoding.x.axis.values.length<=20);
+const tiny=chart('pie',[{values:[999999,0.001]}]);
+assert.match(tiny.encoding.color.legend.labelExpr,/<0\.1%/);
+assert.match(tiny.data.values[1].tip,/1e-7%/);

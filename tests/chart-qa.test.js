@@ -1,0 +1,43 @@
+const assert=require('node:assert/strict');
+const {JSDOM}=require('jsdom');
+const V=require('../visuals.js');
+const fixtures=require('./fixtures/chart-qa.json');
+const doc=new JSDOM('<body></body>').window.document;
+const chart=f=>{const r=V.parseChartSpec(JSON.stringify(f));assert.ok(r.ok,r.error);return V.buildChart(doc,r.spec);};
+for(const [id,f] of Object.entries(fixtures)){
+  const raw=typeof f==='string'?f:JSON.stringify(f);
+  const r=V.parseChartSpec(raw);
+  if (id.startsWith('19-')||id.startsWith('20-')) {assert.ok(!r.ok,id);continue;}
+  assert.ok(r.ok,id);
+  const c=V.buildChart(doc,r.spec);assert.ok(!/NaN|Infinity|undefined/.test(c.svg.outerHTML),id);
+  assert.equal(c.el.dataset.chartEngine,'svg');
+}
+const signed=chart(fixtures['09-stack-signed']).svg;
+const bars=[...signed.querySelectorAll('.dck-bar')];
+const zero=+signed.querySelector('.dck-axis').getAttribute('y1');
+assert.ok(bars.some(b=>+b.getAttribute('y')>=zero-0.1 && +b.getAttribute('height')>2),'negative stack visible below zero');
+assert.ok(bars.every(b=>+b.getAttribute('height')>2),'all nonzero stack segments visible');
+const decimal=chart(fixtures['13-decimals']).svg;
+assert.ok([...decimal.querySelectorAll('.dck-tick')].some(t=>Number(t.textContent)===0.000001));
+assert.match(decimal.querySelector('.dck-hit').getAttribute('data-tip'),/0\.000001/);
+const area=chart({type:'area',stacked:true,labels:['a','b','c'],series:[{values:[2,2,2]},{values:[3,3,3]}]}).svg;
+const areaPaths=[...area.querySelectorAll('.dck-area')];
+assert.equal(areaPaths.length,2);
+const nums=areaPaths.map(p=>p.getAttribute('d').match(/-?[\d.]+/g).map(Number));
+assert.equal(nums[0][1],nums[1][nums[1].length-1],'second area lower boundary is first area upper boundary');
+const gap=chart({type:'area',labels:['a','b','c','d','e'],series:[{values:[1,2,null,3,4]}]}).svg;
+assert.equal(gap.querySelectorAll('.dck-area').length,2,'null splits area fill');
+const tiny=chart(fixtures['16-tiny-pie']);
+assert.equal(tiny.svg.querySelectorAll('path.dck-slice').length,3,'tiny positive slices remain separate');
+assert.match(tiny.el.querySelector('.dck-legend').textContent,/<0\.1%/);
+assert.match(tiny.svg.querySelectorAll('.dck-slice')[2].getAttribute('data-tip'),/0\.00001%/);
+const long=chart(fixtures['11-crowded']).svg;
+const labels=[...long.querySelectorAll('text.dck-tick[aria-label]')].map(x=>x.firstChild.textContent);
+assert.equal(new Set(labels).size,labels.length);
+assert.ok(labels.length>1);
+assert.equal(new Set(V.uniqueNames(['Same','Same','Same (1)'])).size,3);
+assert.equal(V.formatNum(1e12),'1T');
+assert.notEqual(V.fullNum(1e-7),'0');
+assert.ok(V.niceScale(-1e308,1e308).ticks.length<=21);
+assert.ok(!V.parseChartSpec(JSON.stringify({type:'bar',stacked:true,series:[{values:[1e308]},{values:[1e308]}]})).ok);
+console.log('QA regression fixtures and signed-stack/area/decimal/label assertions passed');

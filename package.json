@@ -1,14 +1,14 @@
 {
   "name": "deepseek-kit",
-  "version": "0.24.2",
+  "version": "0.24.3.1",
   "private": true,
   "description": "Test setup for DeepSeek Kit. The extension itself has no dependencies and no build step.",
   "scripts": {
     "test": "node tests/run.js",
     "test:unit": "node tests/run.js --unit",
     "test:e2e": "node tests/e2e.test.js",
-    "build:charts": "npm --prefix tools/chart-runtime install --no-audit --no-fund && node tools/chart-runtime/build.mjs",
-    "test:charts": "node tests/chart-runtime.browser.js"
+    "build:charts": "npm --prefix tools/chart-runtime ci --no-audit --no-fund && node tools/chart-runtime/build.mjs",
+    "test:charts": "node tests/chart-runtime.node.js && node tests/chart-runtime.browser.js"
   },
   "devDependencies": {
     "jsdom": "^24.0.0",

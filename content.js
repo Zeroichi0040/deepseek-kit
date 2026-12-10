@@ -2767,13 +2767,14 @@
     st.codeBtn.textContent = st.showCode ? 'Hide code' : 'Code';
   }
 
-  // The plain checkout uses native SVG. The experimental build upgrades each
-  // finished chart in place, leaving a usable card if Vega-Lite cannot render.
+  // The source checkout is intentionally SVG-only. The compiled build
+  // attempts Vega directly and invokes the original renderer only on failure.
   function buildPreferredChart(spec) {
-    const native = VIS.buildChart(document, spec);
-    native.el.dataset.chartEngine = 'svg';
     const lite = globalThis.DCK_CHART_LITE;
-    if (lite) lite.upgrade(native, spec);
+    const compiled = (chrome.runtime?.getManifest?.()?.content_scripts || []).some(s => (s.js || []).includes('chart-runtime.js'));
+    if (lite && (compiled || globalThis.DCK_VEGA_RUNTIME)) return lite.buildChart(document,spec);
+    const native = VIS.buildChart(document,spec);
+    if (compiled) native.el.dataset.chartEngine='svg-fallback';
     return native;
   }
 
@@ -2782,7 +2783,19 @@
       h('div', { class: 'dck-visfull-bar' }, h('span', {}, st.kind === 'chart' ? 'Chart' : 'Interactive visual'), h('button', { type: 'button', class: 'dck-vbtn', 'aria-label': 'Close', onclick: () => overlay.remove() }, 'Close')));
     const body = h('div', { class: 'dck-visfull-body' });
     if (st.kind === 'chart' && st.spec) {
-      body.append(buildPreferredChart(st.spec).el);
+      const source = st.chart, spec = st.spec;
+      const clone = () => globalThis.DCK_CHART_LITE?.cloneChart(document,spec,source);
+      const ready = clone();
+      if (ready) body.append(ready.el);
+      else if (source?.ready) {
+        body.append(h('div', {class:'dck-visph'}, 'Building chart…'));
+        source.ready.then(() => {
+          if (!body.isConnected) return;
+          const copy = clone();
+          if (copy) { body.textContent=''; body.append(copy.el); }
+          else body.textContent='Chart is no longer available. Reopen the full-size view.';
+        });
+      } else body.append(buildPreferredChart(spec).el);
     } else if (st.kind === 'viz') {
       body.append(h('iframe', { sandbox: VIS.WIDGET_SANDBOX, referrerpolicy: 'no-referrer', title: 'Interactive visual', srcdoc: VIS.buildWidgetDocument(st.text, visTheme(vis.dark)), style: 'width:100%;height:100%;border:0;display:block;color-scheme:' + (vis.dark ? 'dark' : 'light') }));
     }
@@ -2795,7 +2808,7 @@
 
   function downloadChart(st, kind) {
     const svg = st.card.querySelector('svg.dck-csvg');
-    if (!svg) return;
+    if (!svg) { toast('Chart is still rendering. Try again shortly.'); return; }
     const str = VIS.svgToString(svg, st.card);
     const base = (st.spec && st.spec.title ? st.spec.title : 'chart').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'chart';
     if (kind === 'svg') { saveFile(base + '.svg', str, 'image/svg+xml'); return; }
@@ -2948,12 +2961,14 @@
     st.error = '';
     st.body.textContent = '';
     st.spec = null;
+    st.chart = null;
     st.iframe = null;
     if (st.kind === 'chart') {
       const r = VIS.parseChartSpec(st.text);
       if (!r.ok) { st.body.append(h('div', { class: 'dck-visph' }, 'This chart could not be drawn.')); visError(st, r.error); fillVisActions(st); return; }
       st.spec = r.spec;
-      st.body.append(buildPreferredChart(r.spec).el);
+      st.chart = buildPreferredChart(r.spec);
+      st.body.append(st.chart.el);
     } else {
       const frame = h('iframe', { sandbox: VIS.WIDGET_SANDBOX, referrerpolicy: 'no-referrer', title: 'Interactive visual', class: 'dck-visframe', style: 'color-scheme:' + (vis.dark ? 'dark' : 'light') });
       frame.srcdoc = VIS.buildWidgetDocument(st.text, visTheme(vis.dark), st.id);

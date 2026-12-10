@@ -75,10 +75,18 @@
     for (let i = 0; i < n; i++) if (labels[i] === undefined) labels[i] = String(i + 1);
     spec.labels = labels.slice(0, n);
     spec.series.forEach((s) => { while (s.values.length < n) s.values.push(null); });
+    if (spec.stacked && (type === 'bar' || type === 'area')) {
+      for (let i = 0; i < n; i++) {
+        let pos = 0, neg = 0;
+        spec.series.forEach(s => { pos += Math.max(0, s.values[i] || 0); neg += Math.min(0, s.values[i] || 0); });
+        if (!Number.isFinite(pos) || !Number.isFinite(neg)) return { ok: false, error: 'Stacked totals exceed the numeric range' };
+      }
+    }
     if (type === 'pie' || type === 'donut') {
       spec.series = [spec.series[0]];
       if (spec.series[0].values.some((v) => v !== null && v < 0)) return { ok: false, error: 'A pie chart cannot have negative values' };
       if (!spec.series[0].values.some((v) => v > 0)) return { ok: false, error: 'A pie chart needs at least one positive value' };
+      if (!Number.isFinite(spec.series[0].values.reduce((a, v) => a + (v || 0), 0))) return { ok: false, error: 'Pie total exceeds the numeric range' };
     }
     return { ok: true, spec: spec };
   }
@@ -90,34 +98,67 @@
     target = target || 5;
     if (!isFinite(lo) || !isFinite(hi)) { lo = 0; hi = 1; }
     if (lo === hi) { if (lo === 0) hi = 1; else { lo = Math.min(lo, 0); hi = Math.max(hi, 0); if (lo === hi) hi = lo + 1; } }
-    const raw = (hi - lo) / target;
+    const raw = hi / target - lo / target;
     const mag = Math.pow(10, Math.floor(Math.log10(raw)));
     const f = raw / mag;
     const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
     const min = Math.floor(lo / step + 1e-9) * step;
     const max = Math.ceil(hi / step - 1e-9) * step;
+    if (!(step > 0 && Number.isFinite(step) && Number.isFinite(min) && Number.isFinite(max) && max > min)) {
+      return { min: lo, max: hi, step: raw, ticks: [lo, hi] };
+    }
     const ticks = [];
-    for (let v = min; v <= max + step / 2; v += step) ticks.push(Math.round(v / step * 1e6) / 1e6 * step);
-    return { min: min, max: max, step: step, ticks: ticks };
+    for (let i = 0; i <= 20; i++) {
+      const v = min + i * step;
+      if (!Number.isFinite(v) || v > max + step / 2) break;
+      const rounded = Number(v.toPrecision(15));
+      ticks.push(ticks.includes(rounded) ? v : rounded);
+    }
+    return { min, max, step, ticks };
   }
 
   function formatNum(v, unit) {
     if (v === null || v === undefined || !isFinite(v)) return '-';
     const a = Math.abs(v);
     let s;
-    if (a >= 1e9) s = trim(v / 1e9) + 'B';
+    if (a >= 1e12) s = trim(v / 1e12) + 'T';
+    else if (a >= 1e9) s = trim(v / 1e9) + 'B';
     else if (a >= 1e6) s = trim(v / 1e6) + 'M';
     else if (a >= 1e4) s = trim(v / 1e3) + 'k';
     else s = trim(v);
     return s + (unit ? (/^[%$]/.test(unit) ? unit : ' ' + unit) : '');
   }
   function trim(v) {
-    const a = Math.abs(v);
-    return String(Math.round(v * (a < 10 ? 100 : a < 100 ? 10 : 1)) / (a < 10 ? 100 : a < 100 ? 10 : 1));
+    return Number(v.toPrecision(6)).toString();
   }
   function fullNum(v, unit) {
     if (v === null || v === undefined || !isFinite(v)) return '-';
-    return (Math.round(v * 1000) / 1000).toLocaleString('en-US') + (unit ? (/^[%$]/.test(unit) ? unit : ' ' + unit) : '');
+    return (Math.abs(v) > 0 && Math.abs(v) < 0.001 ? String(v) : v.toLocaleString('en-US', { maximumSignificantDigits: 21 })) + (unit ? (/^[%$]/.test(unit) ? unit : ' ' + unit) : '');
+  }
+
+  // Reserve original labels before generating suffixes, so e.g. Same, Same,
+  // Same (1) can never share an identity. Use consistent names in marks/legend/tips.
+  function uniqueNames(names) {
+    const reserved = new Set(names), used = new Set();
+    const counts = new Map();
+    names.forEach(n => counts.set(n, (counts.get(n) || 0) + 1));
+    return names.map((name, i) => {
+      if (counts.get(name) === 1) { used.add(name); return name; }
+      let suffix = i + 1, label = name + ' (' + suffix + ')';
+      while (reserved.has(label) || used.has(label)) label = name + ' (' + (++suffix) + ')';
+      used.add(label); return label;
+    });
+  }
+
+  function shareText(value, total, precise = false) {
+    const pct = value / total * 100;
+    if (pct > 0 && pct < 0.1) return precise ? Number(pct.toPrecision(4)) + '%' : '<0.1%';
+    if (pct > 99.9 && pct < 100) return precise ? Number(pct.toPrecision(12)) + '%' : '>99.9%';
+    return Math.round(pct * 10) / 10 + '%';
+  }
+
+  function categoryTip(spec, i, names = uniqueNames(spec.series.map(s => s.name))) {
+    return [spec.labels[i], ...spec.series.map((s, si) => (spec.series.length > 1 ? names[si] + ': ' : '') + fullNum(s.values[i], spec.unit))].join('\n');
   }
 
   // ---------- svg building
@@ -154,9 +195,9 @@
       spec.series.forEach((s) => s.points.forEach((p) => { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }));
     } else if (stacked) {
       for (let i = 0; i < n; i++) {
-        let pos = 0;
-        spec.series.forEach((s) => { pos += Math.max(0, s.values[i] || 0); });
-        hi = Math.max(hi, pos); lo = Math.min(lo, 0);
+        let pos = 0, neg = 0;
+        spec.series.forEach((s) => { const v = s.values[i] || 0; pos += Math.max(0, v); neg += Math.min(0, v); });
+        hi = Math.max(hi, pos); lo = Math.min(lo, neg);
       }
     } else {
       spec.series.forEach((s) => s.values.forEach((v) => { if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }));
@@ -174,7 +215,8 @@
       xS = niceScale(xl, xh, 6);
     }
 
-    const yLabels = yS.ticks.map((t) => formatNum(t, ''));
+    let yLabels = yS.ticks.map((t) => formatNum(t, ''));
+    if (new Set(yLabels).size !== yLabels.length) yLabels = yS.ticks.map(String);
     const maxY = yLabels.reduce((m, s) => Math.max(m, s.length), 1);
     const left = Math.round(maxY * 6.6 + 14) + (spec.yTitle ? 16 : 0);
     const top = 10;
@@ -185,9 +227,10 @@
     const flat = Math.max(1, Math.floor(pw / (maxLen * 6.4 + 10)));
     const tilt = !isScatter && n > flat && n <= 24;
     const every = isScatter || tilt ? 1 : Math.ceil(n / flat);
-    const bottom = 26 + (tilt ? Math.round(maxLen * 3.4) : 0) + (spec.xTitle ? 16 : 0);
+    const bottom = 26 + (tilt ? Math.round((maxLen + 6) * 3.4) : 0) + (spec.xTitle ? 16 : 0);
     const ph = H - top - bottom;
-    const yPos = (v) => top + ph - (v - yS.min) / (yS.max - yS.min) * ph;
+    const ratio = (v, scale) => { const span = scale.max - scale.min; return Number.isFinite(span) ? (v - scale.min) / span : (v / 2 - scale.min / 2) / (scale.max / 2 - scale.min / 2); };
+    const yPos = v => top + ph - ratio(v, yS) * ph;
     const g = svgEl(doc, 'g');
     svg.appendChild(g);
 
@@ -202,23 +245,22 @@
     }
     if (spec.xTitle) g.appendChild(svgEl(doc, 'text', { x: left + pw / 2, y: H - 4, 'text-anchor': 'middle', class: 'dck-atitle' }, spec.xTitle));
 
-    const tipOf = (i) => {
-      const lines = [spec.labels[i]];
-      spec.series.forEach((s) => lines.push((spec.series.length > 1 ? s.name + ': ' : '') + fullNum(s.values[i], spec.unit)));
-      return lines.join('\n');
-    };
+    const names = uniqueNames(spec.series.map(s => s.name));
+    const tipOf = i => categoryTip(spec, i, names);
 
     if (isScatter) {
-      const xPos = (v) => left + (v - xS.min) / (xS.max - xS.min) * pw;
-      xS.ticks.forEach((t) => {
+      const xPos = (v) => left + ratio(v, xS) * pw;
+      let xLabels = xS.ticks.map(t => formatNum(t, ''));
+      if (new Set(xLabels).size !== xLabels.length) xLabels = xS.ticks.map(String);
+      xS.ticks.forEach((t, i) => {
         const x = f1(xPos(t));
-        g.appendChild(svgEl(doc, 'text', { x: x, y: top + ph + 17, 'text-anchor': 'middle', class: 'dck-tick' }, formatNum(t, '')));
+        g.appendChild(svgEl(doc, 'text', { x: x, y: top + ph + 17, 'text-anchor': 'middle', class: 'dck-tick' }, xLabels[i]));
       });
       spec.series.forEach((s, si) => {
         s.points.forEach((p) => {
           g.appendChild(svgEl(doc, 'circle', {
             cx: f1(xPos(p[0])), cy: f1(yPos(p[1])), r: 5, fill: color(si), 'fill-opacity': 0.75, class: 'dck-dot',
-            'data-tip': (spec.series.length > 1 ? s.name + '\n' : '') + 'x: ' + fullNum(p[0], '') + '\ny: ' + fullNum(p[1], spec.unit),
+            'data-tip': (spec.series.length > 1 ? names[si] + '\n' : '') + 'x: ' + fullNum(p[0], '') + '\ny: ' + fullNum(p[1], spec.unit),
           }));
         });
       });
@@ -228,30 +270,35 @@
     // x labels (skip some when crowded)
     const band = pw / Math.max(1, n);
     const xMid = (i) => (isBar ? left + band * (i + 0.5) : n === 1 ? left + pw / 2 : left + pw * (i / (n - 1)));
+    const displayLabels = uniqueNames(spec.labels.map(l => l.length > 16 ? l.slice(0, 16) + '…' : l));
     spec.labels.forEach((l, i) => {
       if (i % every) return;
-      const txt = l.length > 16 ? l.slice(0, 15) + '...' : l;
+      const txt = displayLabels[i];
       const lx = f1(xMid(i));
-      g.appendChild(tilt
-        ? svgEl(doc, 'text', { x: lx, y: top + ph + 14, 'text-anchor': 'end', transform: 'rotate(-35 ' + lx + ' ' + (top + ph + 14) + ')', class: 'dck-tick' }, txt)
-        : svgEl(doc, 'text', { x: lx, y: top + ph + 17, 'text-anchor': 'middle', class: 'dck-tick' }, txt));
+      const first = lx - left < 45, last = left + pw - lx < 45;
+      const label = tilt
+        ? svgEl(doc, 'text', { x: lx, y: top + ph + 14, 'text-anchor': first ? 'start' : 'end', transform: 'rotate(' + (first ? 35 : -35) + ' ' + lx + ' ' + (top + ph + 14) + ')', class: 'dck-tick' }, txt)
+        : svgEl(doc, 'text', { x: lx, y: top + ph + 17, 'text-anchor': first ? 'start' : last ? 'end' : 'middle', class: 'dck-tick' }, txt);
+      if (txt !== l) { label.setAttribute('aria-label', l); label.appendChild(svgEl(doc, 'title', {}, l)); }
+      g.appendChild(label);
     });
 
     if (isBar) {
       const groupW = band * 0.72;
       const barW = stacked ? groupW : groupW / spec.series.length;
       for (let i = 0; i < n; i++) {
-        let acc = 0;
+        let pos = 0, neg = 0;
         spec.series.forEach((s, si) => {
           const v = s.values[i];
           if (v === null) return;
           let y0;
           let y1;
-          if (stacked) { y0 = yPos(acc); acc += Math.max(0, v); y1 = yPos(acc); } else { y0 = yPos(0); y1 = yPos(v); }
+          if (stacked) { if (v >= 0) { y0 = yPos(pos); pos += v; y1 = yPos(pos); } else { y0 = yPos(neg); neg += v; y1 = yPos(neg); } } else { y0 = yPos(0); y1 = yPos(v); }
           const x = stacked ? xMid(i) - groupW / 2 : xMid(i) - groupW / 2 + si * barW;
+          const gap = stacked ? 0 : Math.min(1, barW * 0.1);
           const top2 = Math.min(y0, y1);
-          const hgt = Math.max(1, Math.abs(y0 - y1));
-          g.appendChild(svgEl(doc, 'rect', { x: f1(x + (stacked ? 0 : 1)), y: f1(top2), width: f1(Math.max(1, barW - (stacked ? 0 : 2))), height: f1(hgt), rx: 3, fill: color(si), class: 'dck-bar' }));
+          const hgt = Math.abs(y0 - y1);
+          g.appendChild(svgEl(doc, 'rect', { x: f1(x + gap), y: f1(top2), width: f1(Math.max(0, barW - gap * 2)), height: f1(hgt), rx: 3, fill: color(si), class: 'dck-bar' }));
         });
         g.appendChild(svgEl(doc, 'rect', { x: f1(left + band * i), y: top, width: f1(band), height: ph, fill: 'transparent', class: 'dck-hit', 'data-tip': tipOf(i) }));
       }
@@ -259,28 +306,46 @@
     }
 
     // line / area
-    const acc = new Array(n).fill(0);
+    const positive = new Array(n).fill(0), negative = new Array(n).fill(0);
+    const coord = p => f1(p[0]) + ' ' + f1(p[1]);
     spec.series.forEach((s, si) => {
-      const ptsArr = [];
-      for (let i = 0; i < n; i++) {
-        const v = s.values[i];
-        if (v === null) { ptsArr.push(null); continue; }
-        let y;
-        if (stacked) { acc[i] += Math.max(0, v); y = yPos(acc[i]); } else y = yPos(v);
-        ptsArr.push([xMid(i), y]);
-      }
-      let d = '';
-      let pen = false;
-      ptsArr.forEach((p) => { if (!p) { pen = false; return; } d += (pen ? 'L' : 'M') + f1(p[0]) + ' ' + f1(p[1]); pen = true; });
-      if (spec.type === 'area') {
-        const run = ptsArr.filter((p) => p);
-        if (run.length > 1) {
-          const base = yPos(Math.max(yS.min, 0));
-          g.appendChild(svgEl(doc, 'path', { d: d + 'L' + f1(run[run.length - 1][0]) + ' ' + f1(base) + 'L' + f1(run[0][0]) + ' ' + f1(base) + 'Z', fill: color(si), 'fill-opacity': 0.16, stroke: 'none' }));
+      const ptsArr = s.values.map((v, i) => {
+        if (v === null) return null;
+        let base = 0;
+        if (stacked) {
+          const acc = v >= 0 ? positive : negative;
+          base = acc[i]; acc[i] += v;
         }
+        return { x: xMid(i), y: yPos(base + v), base: yPos(base), value: v, positiveBase: yPos(positive[i] - (v >= 0 && stacked ? v : 0)), negativeBase: yPos(negative[i] - (v < 0 && stacked ? v : 0)) };
+      });
+      const runs = [];
+      let run = [];
+      const flush = () => { if (run.length) runs.push(run); run = []; };
+      for (const p of ptsArr) {
+        if (!p) { flush(); continue; }
+        // Split diverging area bands at zero so a sign change cannot bridge
+        // unrelated positive and negative stack baselines.
+        const prev = run[run.length - 1];
+        if (stacked && prev && (prev.value < 0) !== (p.value < 0)) {
+          const t = Math.abs(prev.value) / (Math.abs(prev.value) + Math.abs(p.value));
+          const x = prev.x + (p.x - prev.x) * t;
+          const atZero = key => { const y = prev[key] + (p[key] - prev[key]) * t; return {x, y, base:y}; };
+          run.push(atZero(prev.value < 0 ? 'negativeBase' : 'positiveBase'));
+          flush();
+          run.push(atZero(p.value < 0 ? 'negativeBase' : 'positiveBase'));
+        }
+        run.push(p);
       }
-      g.appendChild(svgEl(doc, 'path', { d: d, fill: 'none', stroke: color(si), 'stroke-width': 2.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
-      if (n <= 40) ptsArr.forEach((p) => { if (p) g.appendChild(svgEl(doc, 'circle', { cx: f1(p[0]), cy: f1(p[1]), r: 3.5, fill: color(si), class: 'dck-pt' })); });
+      flush();
+      for (const points of runs) {
+        const d = points.map((p, i) => (i ? 'L' : 'M') + coord([p.x, p.y])).join('');
+        if (spec.type === 'area' && points.length > 1) {
+          const lower = points.slice().reverse().map(p => 'L' + coord([p.x, p.base])).join('');
+          g.appendChild(svgEl(doc, 'path', { d: d + lower + 'Z', fill: color(si), 'fill-opacity': stacked ? 0.6 : 0.16, stroke: 'none', class: 'dck-area' }));
+        }
+        g.appendChild(svgEl(doc, 'path', { d, fill: 'none', stroke: color(si), 'stroke-width': 2.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+      }
+      if (n <= 40) ptsArr.forEach(p => { if (p) g.appendChild(svgEl(doc, 'circle', { cx: f1(p.x), cy: f1(p.y), r: 3.5, fill: color(si), class: 'dck-pt' })); });
     });
     for (let i = 0; i < n; i++) {
       const x0 = n === 1 ? left : xMid(i) - pw / (n - 1) / 2;
@@ -300,16 +365,17 @@
     const R = 112;
     const r = spec.type === 'donut' ? R * 0.6 : 0;
     let a0 = -Math.PI / 2;
+    const single = vals.filter(x => x > 0).length === 1;
     vals.forEach((v, i) => {
       if (v <= 0) return;
       const frac = v / total;
       const a1 = a0 + frac * Math.PI * 2;
-      const tip = spec.labels[i] + '\n' + fullNum(v, spec.unit) + ' (' + Math.round(frac * 1000) / 10 + '%)';
-      if (frac > 0.9999) {
+      const tip = spec.labels[i] + '\n' + fullNum(v, spec.unit) + ' (' + shareText(v, total, true) + ')';
+      if (single) {
         svg.appendChild(svgEl(doc, 'circle', { cx: cx, cy: cy, r: R, fill: color(i), class: 'dck-slice', 'data-tip': tip }));
         if (r) svg.appendChild(svgEl(doc, 'circle', { cx: cx, cy: cy, r: r, class: 'dck-hole' }));
       } else {
-        const p = (a, rad) => f1(cx + Math.cos(a) * rad) + ' ' + f1(cy + Math.sin(a) * rad);
+        const p = (a, rad) => (cx + Math.cos(a) * rad).toFixed(8) + ' ' + (cy + Math.sin(a) * rad).toFixed(8);
         const large = a1 - a0 > Math.PI ? 1 : 0;
         const d = 'M' + p(a0, R) + 'A' + R + ' ' + R + ' 0 ' + large + ' 1 ' + p(a1, R) + (r ? 'L' + p(a1, r) + 'A' + r + ' ' + r + ' 0 ' + large + ' 0 ' + p(a0, r) + 'Z' : 'L' + cx + ' ' + cy + 'Z');
         svg.appendChild(svgEl(doc, 'path', { d: d, fill: color(i), class: 'dck-slice', 'data-tip': tip }));
@@ -320,21 +386,22 @@
   }
 
   // The whole chart block: title, subtitle, svg, legend. Returns { el, svg }.
-  function buildChart(doc, spec) {
+  function buildChartShell(doc, spec) {
     const el = htmlEl(doc, 'div', 'dck-chart');
     if (spec.title) el.appendChild(htmlEl(doc, 'div', 'dck-ctitle', spec.title));
     if (spec.subtitle) el.appendChild(htmlEl(doc, 'div', 'dck-csub', spec.subtitle));
     const wrap = htmlEl(doc, 'div', 'dck-cwrap');
-    const svg = (spec.type === 'pie' || spec.type === 'donut') ? pie(doc, spec) : cartesian(doc, spec);
-    wrap.appendChild(svg);
+    const shell = { el, wrap, svg: null, resolveTip: null };
+    el.dataset.chartEngine = 'svg';
     const tip = htmlEl(doc, 'div', 'dck-tip');
     tip.style.display = 'none';
     wrap.appendChild(tip);
     wrap.addEventListener('pointermove', (e) => {
       const t = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
-      if (!t) { tip.style.display = 'none'; return; }
+      const value = shell.resolveTip ? shell.resolveTip(e) : t && t.getAttribute('data-tip');
+      if (!value) { tip.style.display = 'none'; return; }
       tip.textContent = '';
-      t.getAttribute('data-tip').split('\n').forEach((line, i) => tip.appendChild(htmlEl(doc, 'div', i ? 'dck-tipline' : 'dck-tiphead', line)));
+      value.split('\n').forEach((line, i) => tip.appendChild(htmlEl(doc, 'div', i ? 'dck-tipline' : 'dck-tiphead', line)));
       tip.style.display = 'block';
       const r = wrap.getBoundingClientRect();
       const x = e.clientX - r.left;
@@ -347,7 +414,7 @@
     const pieLike = spec.type === 'pie' || spec.type === 'donut';
     if (pieLike || spec.series.length > 1) {
       const legend = htmlEl(doc, 'div', 'dck-legend');
-      const items = pieLike ? spec.labels : spec.series.map((s) => s.name);
+      const items = uniqueNames(pieLike ? spec.labels : spec.series.map(s => s.name));
       const total = pieLike ? spec.series[0].values.reduce((a, v) => a + (v > 0 ? v : 0), 0) : 0;
       items.forEach((name, i) => {
         const it = htmlEl(doc, 'span', 'dck-legitem');
@@ -356,15 +423,25 @@
         it.appendChild(sw);
         let label = name;
         if (pieLike && total > 0 && spec.series[0].values[i] > 0) {
-          const pct = spec.series[0].values[i] / total * 100;
-          label += pct < 0.1 ? ' <0.1%' : ' ' + Math.round(pct * 10) / 10 + '%';
+          label += ' ' + shareText(spec.series[0].values[i], total);
         }
         it.appendChild(doc.createTextNode(label));
         legend.appendChild(it);
       });
       el.appendChild(legend);
     }
-    return { el: el, svg: svg };
+    return shell;
+  }
+
+  function setChartSvg(shell, svg) {
+    if (shell.svg) shell.svg.replaceWith(svg); else shell.wrap.prepend(svg);
+    shell.svg = svg;
+    return shell;
+  }
+
+  function buildChart(doc, spec, shell = buildChartShell(doc, spec)) {
+    const svg = (spec.type === 'pie' || spec.type === 'donut') ? pie(doc, spec) : cartesian(doc, spec);
+    return setChartSvg(shell, svg);
   }
 
   // The chart's svg as a standalone string with the page's colours written in (for Download).
@@ -382,7 +459,7 @@
       else if (cls === 'dck-axis') { n.setAttribute('stroke', val('--v-axis')); }
       else if (cls === 'dck-tick' || cls === 'dck-atitle') { n.setAttribute('fill', val('--v-muted')); n.setAttribute('font-size', '11'); n.setAttribute('font-family', 'sans-serif'); }
       else if (cls === 'dck-hole') { n.setAttribute('fill', val('--v-bg')); }
-      else if (cls === 'dck-hit') { n.remove(); return; }
+      else if (cls === 'dck-hit' || cls === 'dck-vega-hit') { n.remove(); return; }
       Array.prototype.slice.call(n.childNodes).forEach(walk);
     };
     walk(clone);
@@ -446,7 +523,7 @@
       '<body><header>Model-generated widget</header><iframe title="Interactive widget" sandbox="' + WIDGET_SANDBOX + '" referrerpolicy="no-referrer" srcdoc="' + source + '"></iframe></body></html>';
   }
 
-  const api = { CHART_TYPES, parseChartSpec, niceScale, formatNum, buildChart, svgToString, buildWidgetDocument, buildWidgetDownload, WIDGET_SANDBOX, CSP };
+  const api = { CHART_TYPES, parseChartSpec, niceScale, formatNum, fullNum, uniqueNames, shareText, categoryTip, buildChartShell, setChartSvg, buildChart, svgToString, buildWidgetDocument, buildWidgetDownload, WIDGET_SANDBOX, CSP };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.DCK_VIS = api;
 })();
