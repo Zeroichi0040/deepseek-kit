@@ -2767,12 +2767,22 @@
     st.codeBtn.textContent = st.showCode ? 'Hide code' : 'Code';
   }
 
+  // The plain checkout uses native SVG. The experimental build upgrades each
+  // finished chart in place, leaving a usable card if Vega-Lite cannot render.
+  function buildPreferredChart(spec) {
+    const native = VIS.buildChart(document, spec);
+    native.el.dataset.chartEngine = 'svg';
+    const lite = globalThis.DCK_CHART_LITE;
+    if (lite) lite.upgrade(native, spec);
+    return native;
+  }
+
   function openVisFull(st) {
     const overlay = h('div', { class: 'dck-visfull', 'data-theme': st.card.getAttribute('data-theme') },
       h('div', { class: 'dck-visfull-bar' }, h('span', {}, st.kind === 'chart' ? 'Chart' : 'Interactive visual'), h('button', { type: 'button', class: 'dck-vbtn', 'aria-label': 'Close', onclick: () => overlay.remove() }, 'Close')));
     const body = h('div', { class: 'dck-visfull-body' });
     if (st.kind === 'chart' && st.spec) {
-      body.append(VIS.buildChart(document, st.spec).el);
+      body.append(buildPreferredChart(st.spec).el);
     } else if (st.kind === 'viz') {
       body.append(h('iframe', { sandbox: VIS.WIDGET_SANDBOX, referrerpolicy: 'no-referrer', title: 'Interactive visual', srcdoc: VIS.buildWidgetDocument(st.text, visTheme(vis.dark)), style: 'width:100%;height:100%;border:0;display:block;color-scheme:' + (vis.dark ? 'dark' : 'light') }));
     }
@@ -2943,7 +2953,7 @@
       const r = VIS.parseChartSpec(st.text);
       if (!r.ok) { st.body.append(h('div', { class: 'dck-visph' }, 'This chart could not be drawn.')); visError(st, r.error); fillVisActions(st); return; }
       st.spec = r.spec;
-      st.body.append(VIS.buildChart(document, r.spec).el);
+      st.body.append(buildPreferredChart(r.spec).el);
     } else {
       const frame = h('iframe', { sandbox: VIS.WIDGET_SANDBOX, referrerpolicy: 'no-referrer', title: 'Interactive visual', class: 'dck-visframe', style: 'color-scheme:' + (vis.dark ? 'dark' : 'light') });
       frame.srcdoc = VIS.buildWidgetDocument(st.text, visTheme(vis.dark), st.id);
