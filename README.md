@@ -26,7 +26,23 @@ DeepSeek Kit is an independent, community-made browser extension. It is not affi
 
 ## Install
 
-There is no build step.
+There is no build step for the standard native-SVG checkout.
+
+### Experimental Vega-Lite build (this branch only)
+
+From a clean checkout with Node.js 22+ and npm, run:
+
+```sh
+npm ci
+npm run build:charts
+npx playwright install chromium
+npm run test:charts
+```
+
+Load **`dist/vega-lite`** as the unpacked extension (not the repository root) to enable the bundled Vega-Lite engine. The root remains usable without a build and uses the native renderer. Rebuild after pulling changes.
+
+The existing `chart` JSON schema, all six chart types, chart source, full-size view, and SVG/PNG export are retained. In the experimental build a native chart appears first, then is replaced by the Vega-Lite SVG if compilation succeeds. A failure leaves the native card usable. The adapter translates validated Kit data into a controlled Vega-Lite specification; raw Vega/Vega-Lite programs and external URLs are not accepted. Runtime requests are blocked, and the expression interpreter avoids dynamic evaluation. The generated SVG is static with native hover titles; interactive Vega selections, transforms supplied by the model, and additional chart types are not part of this first pass. Package installation requires network access, but rendering does not.
+
 
 1. Download the repository (or clone it).
 2. Open `chrome://extensions` in Chrome, Edge, or Brave.
