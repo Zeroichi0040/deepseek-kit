@@ -6,6 +6,10 @@ const here=dirname(fileURLToPath(import.meta.url));
 const root=resolve(here,'../..');
 const dist=join(root,'dist','vega-lite');
 const manifest=JSON.parse(await readFile(join(root,'manifest.json'),'utf8'));
+// Dist identity is deliberately different from the source checkout and stable main.
+manifest.name='DeepSeek Kit (Vega-Lite)';
+manifest.version='0.24.2.2';
+manifest.version_name='0.24.2.2 experimental (Vega-Lite)';
 const paths=new Set(manifest.content_scripts.flatMap(s=>[...(s.js||[]),...(s.css||[])]));
 await rm(dist,{recursive:true,force:true});
 await mkdir(dist,{recursive:true});
