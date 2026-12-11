@@ -12,7 +12,7 @@ const dist=path.resolve(__dirname,'../dist/vega-lite');
     page.on('pageerror',e=>errors.push(e.message));
     page.on('console',m=>{ if(m.type()==='error') errors.push(m.text()); });
     const origin='http://kit.test';
-    const allowed=['chart-runtime.js','lib.js','visuals.js','chart-lite.js'];
+    const allowed=['chart-runtime.js','lib.js','visuals.js','chart-advanced.js','chart-lite.js'];
     await page.route('**/*',async route=>{
       const url=new URL(route.request().url());
       if(url.origin!==origin){external.push(url.href);return route.abort();}
@@ -22,7 +22,8 @@ const dist=path.resolve(__dirname,'../dist/vega-lite');
       return route.fulfill({contentType:'application/javascript',body:fs.readFileSync(path.join(dist,file))});
     });
     await page.goto(origin+'/');
-    const result=await page.evaluate(async()=>{
+    const advancedFixtures=require('./fixtures/chart-advanced.json');
+    const result=await page.evaluate(async(advancedFixtures)=>{
       const host=document.querySelector('main');
       const fixtures=[
         {type:'bar',labels:['Jan','Feb'],series:[{name:'One',values:[2,-3]},{name:'Two',values:[5,4]}]},
@@ -54,6 +55,21 @@ const dist=path.resolve(__dirname,'../dist/vega-lite');
         out.push({type:fixture.type,success,engine:native.el.dataset.chartEngine,viewBox:svg.getAttribute('viewBox'),marks:svg.querySelectorAll('path,rect,circle').length,exported:exported.includes('<svg')&&!exported.includes('dck-vega-hit'),unsafe:!!svg.querySelector('script,image,foreignObject,a'),tooltip:tooltip.style.display==='block'&&tooltip.textContent,legend:[...svg.querySelectorAll('text')].map(t=>t.textContent),barPaths:[...svg.querySelectorAll('.mark-rect.role-mark path')].map(p=>p.getAttribute('d'))});
 
       }
+      const advanced=[];
+      for(const [id,fixture] of Object.entries(advancedFixtures)){
+        const r=DCK_CHART_ADVANCED.parse(JSON.stringify(fixture));
+        if(!r.ok)throw Error(r.error);
+        const c=DCK_CHART_LITE.buildChart(document,r.spec);
+        host.append(c.el);
+        const success=await c.ready;
+        const svg=c.svg;
+        if(!svg)throw Error(id+' advanced render failed: '+c.error);
+        const mark=svg.querySelector('[data-tip]');
+        if(mark)mark.dispatchEvent(new PointerEvent('pointermove',{bubbles:true}));
+        const tip=c.el.querySelector('.dck-tip');
+        advanced.push({id,success,engine:c.el.dataset.chartEngine,tooltip:tip.style.display==='block'&&tip.textContent,exported:DCK_VIS.svgToString(svg,host).includes('<svg'),unsafe:!!svg.querySelector('script,image,foreignObject,a')});
+        c.el.remove();
+      }
       // No native render is invoked for a successful candidate. Failures
       // render exactly once; the missing runtime is explicitly marked.
       const successfulNativeCalls=nativeCalls;
@@ -65,8 +81,10 @@ const dist=path.resolve(__dirname,'../dist/vega-lite');
       host.append(absent.el);
       const detached=DCK_CHART_LITE.buildChart(document,spec,{render:async()=>{throw new Error('should not render');}});
       const detachedResult=await detached.ready;
-      return {out,successfulNativeCalls,nativeCalls,fallback:!success && failed.svg.isConnected && failed.el.dataset.chartEngine==='svg-fallback',absent:absent.el.dataset.chartEngine==='svg-fallback',detached:!detachedResult&&!detached.svg};
-    });
+      return {out,advanced,successfulNativeCalls,nativeCalls,fallback:!success && failed.svg.isConnected && failed.el.dataset.chartEngine==='svg-fallback',absent:absent.el.dataset.chartEngine==='svg-fallback',detached:!detachedResult&&!detached.svg};
+    },advancedFixtures);
+    for(const x of result.advanced){assert.ok(x.success&&x.tooltip&&x.exported&&!x.unsafe,JSON.stringify(x));assert.equal(x.engine,'vega-lite');}
+    assert.equal(result.advanced.length,5);
     for(const x of result.out){assert.ok(x.success,JSON.stringify(x));assert.equal(x.engine,'vega-lite');assert.ok(x.viewBox&&x.marks&&x.exported&&!x.unsafe);}
     assert.equal(result.successfulNativeCalls,0);
     assert.equal(result.nativeCalls,2);
