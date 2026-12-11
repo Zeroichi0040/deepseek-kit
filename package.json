@@ -1,6 +1,6 @@
 {
   "name": "deepseek-kit",
-  "version": "0.24.4.1",
+  "version": "0.25.0.1",
   "private": true,
   "description": "Test setup for DeepSeek Kit. The extension itself has no dependencies and no build step.",
   "scripts": {
