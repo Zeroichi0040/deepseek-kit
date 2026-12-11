@@ -44,6 +44,8 @@
       if(new Set(obj.points.map(p=>p[0])).size!==obj.points.length)return fail('duplicate x values');
       spec.points=obj.points.map(p=>p.slice()).sort((a,b)=>a[0]-b[0]);
     }
+    if(!spec.subtitle && type==='regression') spec.subtitle='Points: observations · Line: least-squares fit';
+    if(!spec.subtitle && type==='band') spec.subtitle='Line: value · Shading: supplied range';
     return {ok:true,spec};
   }
   function quantile(sorted,p){
@@ -58,16 +60,21 @@
     if(!Number.isFinite(step)||step<=0||lo+step===lo||hi-step===hi)bins=1;
     const width=(hi-lo)/bins;
     const rows=Array.from({length:bins},(_,i)=>({start:lo+i*width,end:i===bins-1?hi:lo+(i+1)*width,count:0}));
-    values.forEach(v=>rows[Math.min(bins-1,Math.max(0,Math.floor((v-lo)/width)))].count++);
+    // Compare against the displayed edges rather than rounding a quotient.
+    values.forEach(v=>{
+      let i=0;
+      while(i<rows.length-1 && v>=rows[i].end)i++;
+      rows[i].count++;
+    });
     return rows.map((r,i)=>({...r,tip:'['+fmt(r.start)+', '+fmt(r.end)+(i===bins-1?']':')')+'\nCount: '+r.count}));
   }
-  function boxStats(groups){
+  function boxStats(groups,unit=''){
     const names=V.uniqueNames(groups.map(g=>g.name));
     return groups.map((g,i)=>{
       const v=g.values.slice().sort((a,b)=>a-b),q1=quantile(v,.25),median=quantile(v,.5),q3=quantile(v,.75),iqr=q3-q1;
       const inside=v.filter(x=>x>=q1-1.5*iqr&&x<=q3+1.5*iqr);
       const low=inside.length?inside[0]:v[0],high=inside.length?inside[inside.length-1]:v[v.length-1];
-      return {group:names[i],q1,median,q3,low,high,outliers:v.filter(x=>x<low||x>high),tip:names[i]+'\nN: '+v.length+'\nLower whisker: '+fmt(low)+'\nQ1: '+fmt(q1)+'\nMedian: '+fmt(median)+'\nQ3: '+fmt(q3)+'\nUpper whisker: '+fmt(high)};
+      return {group:names[i],q1,median,q3,low,high,outliers:v.filter(x=>x<low||x>high),tip:names[i]+'\nN: '+v.length+'\nLower whisker: '+V.fullNum(low,unit)+'\nQ1: '+V.fullNum(q1,unit)+'\nMedian: '+V.fullNum(median,unit)+'\nQ3: '+V.fullNum(q3,unit)+'\nUpper whisker: '+V.fullNum(high,unit)};
     });
   }
   function toLite(s,theme={}){
@@ -90,7 +97,7 @@
       }};
     }
     if(s.type==='boxplot'){
-      const rows=boxStats(s.groups),sort=rows.map(r=>r.group);
+      const rows=boxStats(s.groups,s.unit),sort=rows.map(r=>r.group);
       const x=cat('group',xTitle,sort);
       const y=field=>q(field,yTitle);
       const layer=(mark,encoding,data)=>({...(data?{data:{values:data}}:{}),mark,encoding:{x,...encoding,description:desc}});
@@ -100,7 +107,7 @@
         layer({type:'tick',color:fg,size:32,thickness:2},{y:y('median')}),
         layer({type:'tick',color:muted,size:18},{y:y('low')}),
         layer({type:'tick',color:muted,size:18},{y:y('high')}),
-        layer({type:'point',filled:true,color:accent,size:45},{y:y('outlier')},rows.flatMap(r=>r.outliers.map(v=>({group:r.group,outlier:v,tip:r.group+'\nOutlier: '+fmt(v)}))))
+        layer({type:'point',filled:true,color:accent,size:45},{y:y('outlier')},rows.flatMap(r=>r.outliers.map(v=>({group:r.group,outlier:v,tip:r.group+'\nOutlier: '+V.fullNum(v,s.unit)}))))
       ]};
     }
     if(s.type==='regression'){
