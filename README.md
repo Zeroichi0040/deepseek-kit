@@ -4,7 +4,7 @@ A local-first toolkit for **DeepSeek Chat**. Add reusable prompts, lightweight m
 
 DeepSeek Kit is an independent, community-made browser extension. It is not affiliated with or endorsed by DeepSeek.
 
-> **Current version:** 0.24.3.1
+> **Current version:** 0.24.4.1
 >
 > **Compatibility:** Chrome and Chromium-based browsers (including Edge and Brave), Chrome 105+
 
@@ -39,7 +39,7 @@ npx playwright install chromium
 npm run test:charts
 ```
 
-Load **`dist/vega-lite`** as the unpacked extension (not the repository root) to enable the bundled Vega-Lite engine. For comparative QA, stable main reports **0.24.2**, this experimental source checkout reports **0.24.3.1** (native SVG only), and the built Vega-Lite extension reports **0.24.3.2**. The built extension is named **DeepSeek Kit (Vega-Lite)**. Verify the version in the Kit panel, then check `data-chart-engine=vega-lite` on each candidate card to rule out fallback. The version identifies the distribution, not the exact commit. The root remains usable without a build and uses the native renderer. Rebuild after pulling changes.
+Load **`dist/vega-lite`** as the unpacked extension (not the repository root) to enable the bundled Vega-Lite engine. For comparative QA, stable main reports **0.24.2**, this experimental source checkout reports **0.24.4.1** (native SVG only), and the built Vega-Lite extension reports **0.24.4.2**. The built extension is named **DeepSeek Kit (Vega-Lite)**. Verify the version in the Kit panel, then check `data-chart-engine=vega-lite` on each candidate card to rule out fallback. The version identifies the distribution, not the exact commit. The root remains usable without a build and uses the native renderer. Rebuild after pulling changes.
 
 The existing `chart` JSON schema, all six chart types, chart source, full-size view, and SVG/PNG export are retained. The compiled build renders Vega-Lite directly; only a failed compilation invokes the native SVG fallback. The chart card supplies a shared Kit tooltip and the SVG includes its exportable legend. The adapter translates validated Kit data into a controlled Vega-Lite specification; raw Vega/Vega-Lite programs and external URLs are not accepted. Runtime requests are blocked, and the expression interpreter avoids dynamic evaluation. The generated SVG is static with Kit hover panels; interactive Vega selections, transforms supplied by the model, and additional chart types are not part of this first pass. Package installation requires network access, but rendering does not.
 
