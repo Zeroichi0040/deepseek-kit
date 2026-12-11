@@ -2772,7 +2772,7 @@
   function buildPreferredChart(spec) {
     const lite = globalThis.DCK_CHART_LITE;
     const compiled = (chrome.runtime?.getManifest?.()?.content_scripts || []).some(s => (s.js || []).includes('chart-runtime.js'));
-    if (lite && (compiled || globalThis.DCK_VEGA_RUNTIME)) return lite.buildChart(document,spec);
+    if (lite && (spec.advanced || compiled || globalThis.DCK_VEGA_RUNTIME)) return lite.buildChart(document,spec);
     const native = VIS.buildChart(document,spec);
     if (compiled) native.el.dataset.chartEngine='svg-fallback';
     return native;
@@ -2839,7 +2839,7 @@
 
   function fillVisActions(st) {
     st.actions.textContent = '';
-    if (st.kind === 'chart' && st.spec) {
+    if (st.kind === 'chart' && st.spec && !st.chart?.error) {
       st.actions.append(
         h('button', { type: 'button', class: 'dck-vbtn', onclick: () => downloadChart(st, 'png') }, 'PNG'),
         h('button', { type: 'button', class: 'dck-vbtn', onclick: () => downloadChart(st, 'svg') }, 'SVG'));
@@ -2848,7 +2848,7 @@
       type: 'button', class: 'dck-vbtn', 'aria-label': 'Download widget HTML', title: 'Download model-generated widget HTML',
       onclick: () => saveFile('deepseek-widget.html', VIS.buildWidgetDownload(st.text, visTheme(vis.dark)), 'text/html;charset=utf-8'),
     }, 'HTML'));
-    if (st.kind !== 'ask' && (!st.error || st.rendered)) st.actions.append(h('button', { type: 'button', class: 'dck-vbtn', onclick: () => openVisFull(st) }, 'Full size'));
+    if (st.kind !== 'ask' && !st.chart?.error && (!st.error || st.rendered)) st.actions.append(h('button', { type: 'button', class: 'dck-vbtn', onclick: () => openVisFull(st) }, 'Full size'));
     st.actions.append(st.codeBtn);
   }
 
@@ -2964,11 +2964,16 @@
     st.chart = null;
     st.iframe = null;
     if (st.kind === 'chart') {
-      const r = VIS.parseChartSpec(st.text);
+      const r = globalThis.DCK_CHART_ADVANCED?.parse(st.text) || VIS.parseChartSpec(st.text);
       if (!r.ok) { st.body.append(h('div', { class: 'dck-visph' }, 'This chart could not be drawn.')); visError(st, r.error); fillVisActions(st); return; }
       st.spec = r.spec;
       st.chart = buildPreferredChart(r.spec);
       st.body.append(st.chart.el);
+      const chart=st.chart;
+      if (chart.ready) chart.ready.then(() => {
+        if (st.chart!==chart || !st.card.isConnected || !chart.error) return;
+        visError(st,chart.error); fillVisActions(st);
+      });
     } else {
       const frame = h('iframe', { sandbox: VIS.WIDGET_SANDBOX, referrerpolicy: 'no-referrer', title: 'Interactive visual', class: 'dck-visframe', style: 'color-scheme:' + (vis.dark ? 'dark' : 'light') });
       frame.srcdoc = VIS.buildWidgetDocument(st.text, visTheme(vis.dark), st.id);
