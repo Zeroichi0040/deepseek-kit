@@ -20,7 +20,11 @@ assert.equal(b.q3,4.75);
 assert.equal(b.high,5);
 assert.deepEqual(b.outliers,[100]);
 assert.deepEqual(parse(fixtures.band).spec.points.map(p=>p[0]),[1,2,3]);
-assert.equal(L.toLite(parse(fixtures.regression).spec).layer[0].transform[0].method,'linear');
+assert.deepEqual(A.linearFit(fixtures.regression.points),[[1,3],[4,9]]);
+assert.deepEqual(A.linearFit([[1e12,1],[1e12+1,3],[1e12+2,5]]),[[1e12,1],[1e12+2,5]]);
+assert.deepEqual(A.linearFit([[1e-100,1e-100],[2e-100,2e-100],[3e-100,3e-100]]),[[1e-100,1e-100],[3e-100,3e-100]]);
+assert.deepEqual(A.linearFit([[1,7],[2,7]]),[[1,7],[2,7]]);
+assert.equal(L.toLite(parse({type:'band',points:[[1,0,2,4]]}).spec).layer[0].mark.type,'rule');
 for(const f of [
   {...fixtures.heatmap,cells:[['A','B',1],['A','B',2]]},
   {...fixtures.heatmap,cells:[['A','B','2']]},

@@ -9,7 +9,25 @@
   const label = v => typeof v === 'string' && v.trim() && v.length <= 200;
   const array = (v,min=1,max=LIMIT) => Array.isArray(v) && v.length>=min && v.length<=max;
   const exact = (v,keys) => v && typeof v==='object' && !Array.isArray(v) && Object.keys(v).every(k=>keys.includes(k));
-  const fmt = v => V.fullNum(v,'');
+  const fmt = (v,unit='') => Math.abs(v)>=1e15
+    ? String(v)+(unit?(/^[%$]/.test(unit)?unit:' '+unit):'')
+    : V.fullNum(v,unit);
+
+  // Center and scale both coordinates before computing covariance. Vega's
+  // uncentered regression transform loses variance at large offsets and
+  // treats tiny-but-nonzero variance as zero. Only the two fitted endpoints
+  // are needed for a linear trend; observations remain unchanged.
+  function linearFit(points){
+    const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+    const xmin=Math.min(...xs),xmax=Math.max(...xs), ymin=Math.min(...ys),ymax=Math.max(...ys);
+    const dx=xmax-xmin,dy=ymax-ymin;
+    const x=xs.map(v=>(v-xmin)/dx),y=ys.map(v=>dy?(v-ymin)/dy:0);
+    const n=x.length,mx=x.reduce((a,b)=>a+b,0)/n,my=y.reduce((a,b)=>a+b,0)/n;
+    let xx=0,xy=0;
+    for(let i=0;i<n;i++){xx+=(x[i]-mx)**2;xy+=(x[i]-mx)*(y[i]-my);}
+    const slope=xy/xx;
+    return [[xmin,ymin+(my-slope*mx)*dy],[xmax,ymin+(my+slope*(1-mx))*dy]];
+  }
   function parse(text) {
     const legacy=V.parseChartSpec(text);
     if (legacy.ok || typeof text !== 'string' || text.length>MAX_CHARS || !legacy.error.startsWith('Unknown chart type')) return legacy;
@@ -75,34 +93,47 @@
       const v=g.values.slice().sort((a,b)=>a-b),q1=quantile(v,.25),median=quantile(v,.5),q3=quantile(v,.75),iqr=q3-q1;
       const inside=v.filter(x=>x>=q1-1.5*iqr&&x<=q3+1.5*iqr);
       const low=inside.length?inside[0]:v[0],high=inside.length?inside[inside.length-1]:v[v.length-1];
-      return {group:names[i],q1,median,q3,low,high,outliers:v.filter(x=>x<low||x>high),tip:names[i]+'\nN: '+v.length+'\nLower whisker: '+V.fullNum(low,unit)+'\nQ1: '+V.fullNum(q1,unit)+'\nMedian: '+V.fullNum(median,unit)+'\nQ3: '+V.fullNum(q3,unit)+'\nUpper whisker: '+V.fullNum(high,unit)};
+      return {group:names[i],q1,median,q3,low,high,outliers:v.filter(x=>x<low||x>high),tip:names[i]+'\nN: '+v.length+'\nLower whisker: '+fmt(low,unit)+'\nQ1: '+fmt(q1,unit)+'\nMedian: '+fmt(median,unit)+'\nQ3: '+fmt(q3,unit)+'\nUpper whisker: '+fmt(high,unit)};
     });
   }
   function toLite(s,theme={}){
     const fg=theme.text||'#202124',muted=theme.muted||'#666',grid=theme.grid||'#ddd',accent=theme.colors?.[0]||'#4d6bfe';
     const base={width:560,height:270,padding:10,background:theme.bg||'#fff',config:{view:{stroke:null},font:'sans-serif',axis:{labelColor:muted,titleColor:fg,gridColor:grid,domainColor:grid,tickColor:grid,labelLimit:140},legend:{labelColor:fg,titleColor:fg},text:{color:fg}}};
-    const q=(field,title=null,zero=false)=>({field,type:'quantitative',title,scale:{zero}});
+    const numericalAxis=values=>{
+      if(!values.length)return {};
+      const lo=Math.min(...values),hi=Math.max(...values),mag=Math.max(Math.abs(lo),Math.abs(hi));
+      if(mag>=1e9 || (mag>0 && mag<1e-3)){
+        const span=hi-lo;
+        // Extra significant digits keep nearby ticks distinguishable even
+        // on a large offset. Fewer ticks and wider limits avoid clipping.
+        const precision=span>0?Math.min(16,Math.max(2,Math.ceil(Math.log10(mag)-Math.log10(span/5))+1)):6;
+        return {format:'.'+precision+'~e',tickCount:5,labelLimit:200,labelOverlap:true};
+      }
+      return {tickCount:6,labelOverlap:true};
+    };
+    const q=(field,title=null,zero=false,values=[])=>({field,type:'quantitative',title,scale:{zero},axis:numericalAxis(values)});
     const cat=(field,title,sort)=>({field,type:'ordinal',title:title||null,sort,axis:{labelOverlap:true,labelAngle:0}});
     const desc={field:'tip',type:'nominal'};
     const xTitle=s.xTitle||null,yTitle=s.yTitle||s.unit||null;
     if(s.type==='heatmap'){
-      const rows=s.cells.map(([x,y,value])=>({x,y,value,tip:x+' / '+y+'\n'+V.fullNum(value,s.unit)}));
+      const rows=s.cells.map(([x,y,value])=>({x,y,value,tip:x+' / '+y+'\n'+fmt(value,s.unit)}));
       return {...base,data:{values:rows},mark:{type:'rect',stroke:theme.bg||'#fff',strokeWidth:1},encoding:{
         x:cat('x',xTitle,[...new Set(rows.map(r=>r.x))]),y:cat('y',s.yTitle,[...new Set(rows.map(r=>r.y))]),
-        color:{field:'value',type:'quantitative',title:s.unit||'Value',scale:{scheme:rows.some(r=>r.value<0)&&rows.some(r=>r.value>0)?'redblue':'blues',...(rows.some(r=>r.value<0)&&rows.some(r=>r.value>0)?{domainMid:0}:{})}},description:desc
+        color:{field:'value',type:'quantitative',title:s.unit||'Value',legend:(()=>{const {format}=numericalAxis(rows.map(r=>r.value));return format?{format,tickCount:5}:{};})(),scale:{scheme:rows.some(r=>r.value<0)&&rows.some(r=>r.value>0)?'redblue':'blues',...(rows.some(r=>r.value<0)&&rows.some(r=>r.value>0)?{domainMid:0}:{})}},description:desc
       }};
     }
     if(s.type==='histogram'){
-      return {...base,data:{values:histogram(s.values,s.bins)},mark:{type:'bar',color:accent},encoding:{
-        x:{...q('start',xTitle||s.unit||'Value'),bin:'binned'},x2:{field:'end'},y:q('count',s.yTitle||'Count',true),description:desc
+      const rows=histogram(s.values,s.bins);
+      return {...base,data:{values:rows},mark:{type:'bar',color:accent},encoding:{
+        x:{...q('start',xTitle||s.unit||'Value',false,rows.flatMap(r=>[r.start,r.end])),bin:'binned'},x2:{field:'end'},y:{...q('count',s.yTitle||'Count',true),axis:{tickMinStep:1,tickCount:6}},description:desc
       }};
     }
     if(s.type==='boxplot'){
       const rows=boxStats(s.groups,s.unit),sort=rows.map(r=>r.group);
       const x=cat('group',xTitle,sort);
-      const y=field=>q(field,yTitle);
+      const y=field=>q(field,yTitle,false,s.groups.flatMap(g=>g.values));
       const layer=(mark,encoding,data)=>({...(data?{data:{values:data}}:{}),mark,encoding:{x,...encoding,description:desc}});
-      const outliers=rows.flatMap(r=>r.outliers.map(v=>({group:r.group,outlier:v,tip:r.group+'\nOutlier: '+V.fullNum(v,s.unit)})));
+      const outliers=rows.flatMap(r=>r.outliers.map(v=>({group:r.group,outlier:v,tip:r.group+'\nOutlier: '+fmt(v,s.unit)})));
       return {...base,data:{values:rows},layer:[
         layer({type:'rule',color:muted},{y:y('low'),y2:{field:'high'}}),
         layer({type:'bar',size:32,color:accent,opacity:.65},{y:y('q1'),y2:{field:'q3'}}),
@@ -113,22 +144,26 @@
       ]};
     }
     if(s.type==='regression'){
-      const rows=s.points.map(([x,y])=>({x,y,tip:'Observation\nx: '+fmt(x)+'\ny: '+V.fullNum(y,s.unit)}));
-      const enc={x:q('x',xTitle||'X'),y:q('y',yTitle||'Y')};
+      const rows=s.points.map(([x,y])=>({x,y,tip:'Observation\nx: '+fmt(x)+'\ny: '+fmt(y,s.unit)}));
+      const endpoints=linearFit(s.points);
+      const tip='Least-squares fit\n'+endpoints.map(([x,y])=>fmt(x)+' → '+fmt(y,s.unit)).join('\n');
+      const fit=endpoints.map(([x,y])=>({x,y,tip}));
+      const enc={x:q('x',xTitle||'X',false,rows.map(r=>r.x)),y:q('y',yTitle||'Y',false,[...rows,...fit].map(r=>r.y))};
       return {...base,data:{values:rows},layer:[
-        {mark:{type:'line',color:theme.colors?.[1]||'#e49b42',strokeWidth:2.5},transform:[{regression:'y',on:'x',method:'linear'}],encoding:enc},
+        {data:{values:fit},mark:{type:'line',color:theme.colors?.[1]||'#e49b42',strokeWidth:2.5},encoding:{...enc,description:desc}},
         {mark:{type:'point',filled:true,color:accent,size:60,opacity:.8},encoding:{...enc,description:desc}}
       ]};
     }
-    const rows=s.points.map(([x,lower,value,upper])=>({x,lower,value,upper,tip:'x: '+fmt(x)+'\nLower: '+V.fullNum(lower,s.unit)+'\nValue: '+V.fullNum(value,s.unit)+'\nUpper: '+V.fullNum(upper,s.unit)}));
-    const x=q('x',xTitle||'X');
+    const rows=s.points.map(([x,lower,value,upper])=>({x,lower,value,upper,tip:'x: '+fmt(x)+'\nLower: '+fmt(lower,s.unit)+'\nValue: '+fmt(value,s.unit)+'\nUpper: '+fmt(upper,s.unit)}));
+    const x=q('x',xTitle||'X',false,rows.map(r=>r.x));
+    const y=field=>q(field,yTitle,false,rows.flatMap(r=>[r.lower,r.value,r.upper]));
     return {...base,data:{values:rows},layer:[
-      {mark:{type:'area',color:accent,opacity:.2},encoding:{x,y:q('lower',yTitle),y2:{field:'upper'}}},
-      {mark:{type:'line',color:accent,strokeWidth:2.5},encoding:{x,y:q('value',yTitle)}},
-      {mark:{type:'point',color:accent,filled:true,size:55},encoding:{x,y:q('value',yTitle),description:desc}}
+      {mark:rows.length===1?{type:'rule',color:accent,strokeWidth:3}:{type:'area',color:accent,opacity:.2},encoding:{x,y:y('lower'),y2:{field:'upper'},...(rows.length===1?{description:desc}:{})}},
+      {mark:{type:'line',color:accent,strokeWidth:2.5},encoding:{x,y:y('value')}},
+      {mark:{type:'point',color:accent,filled:true,size:55},encoding:{x,y:y('value'),description:desc}}
     ]};
   }
-  const api={parse,toLite,histogram,boxStats,TYPES};
+  const api={parse,toLite,histogram,boxStats,linearFit,TYPES};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else globalThis.DCK_CHART_ADVANCED=api;
 })();

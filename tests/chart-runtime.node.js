@@ -49,6 +49,38 @@ const fixtures=require('./fixtures/chart-qa.json');
     const absent=L.buildChart(doc,r.spec,null);
     assert.ok(absent.error&&!absent.svg);
   }
+  // Numerical edge cases must be correct in the actual compiled SVG,
+  // not merely finite paths or valid JSON.
+  const cases=[
+    {type:'regression',points:[[1e12,1],[1e12+1,3],[1e12+2,5]]},
+    {type:'regression',points:[[1e-100,1e-100],[2e-100,2e-100],[3e-100,3e-100]]},
+    {type:'regression',points:[[-1e100,-1e100],[0,0],[1e100,1e100]]}
+  ];
+  for(const f of cases){
+    const r=A.parse(JSON.stringify(f));assert.ok(r.ok);
+    const c=L.buildChart(doc,r.spec);doc.body.append(c.el);assert.ok(await c.ready);
+    assert.equal(c.svg.querySelector('.mark-line.role-mark path').getAttribute('d'),'M0,270L560,0');
+    assert.match(c.svg.querySelector('.mark-line.role-mark path').getAttribute('data-tip'),/Least-squares fit/);
+    for(const g of c.svg.querySelectorAll('.role-axis-label')){
+      const labels=[...g.querySelectorAll('text')].map(t=>t.textContent);
+      assert.equal(new Set(labels).size,labels.length,'axis labels remain distinguishable');
+    }
+    c.el.remove();
+  }
+  for(const f of [
+    {type:'heatmap',cells:[['A','x',1e-100],['B','x',2e-100],['C','x',3e-100]]},
+    {type:'histogram',values:[1e-100,2e-100,3e-100],bins:3},
+    {type:'band',points:[[1,0,2,4]]}
+  ]){
+    const c=L.buildChart(doc,A.parse(JSON.stringify(f)).spec);doc.body.append(c.el);assert.ok(await c.ready);
+    if(f.type==='band')assert.equal(c.svg.querySelector('.mark-rule.role-mark line').getAttribute('y2'),'-270');
+    else {
+      const labels=[...c.svg.querySelectorAll(f.type==='heatmap'?'.role-legend-label text':'.role-axis-label text')].map(t=>t.textContent);
+      assert.ok(labels.some(t=>t.includes('e-100')),'tiny labels use scientific notation');
+      assert.equal(new Set(labels).size,labels.length);
+    }
+    c.el.remove();
+  }
   assert.equal(nativeCalls,0,'successful candidate and failed advanced charts never call native renderer');
   const s=V.parseChartSpec(JSON.stringify(fixtures['01-bar'])).spec;
   const f=L.buildChart(doc,s,{render:async()=>{throw Error('test');}});doc.body.append(f.el);assert.equal(await f.ready,false);assert.equal(f.el.dataset.chartEngine,'svg-fallback');

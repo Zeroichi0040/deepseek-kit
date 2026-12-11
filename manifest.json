@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DeepSeek Kit (Experimental SVG)",
-  "version": "0.25.0.1",
+  "version": "0.25.1.1",
   "minimum_chrome_version": "105",
   "description": "A small, local-only helper for chat.deepseek.com: prompts, memory notes and snippets, code block tools, and inline charts.",
   "permissions": [
@@ -29,5 +29,5 @@
       "run_at": "document_idle"
     }
   ],
-  "version_name": "0.25.0.1 experimental source (SVG)"
+  "version_name": "0.25.1.1 experimental source (SVG)"
 }
