@@ -11,10 +11,11 @@
   const exact = (v,keys) => v && typeof v==='object' && !Array.isArray(v) && Object.keys(v).every(k=>keys.includes(k));
   const fmt = v => V.fullNum(v,'');
   function parse(text) {
-    if (typeof text !== 'string' || text.length>MAX_CHARS) return V.parseChartSpec(text);
+    const legacy=V.parseChartSpec(text);
+    if (legacy.ok || typeof text !== 'string' || text.length>MAX_CHARS || !legacy.error.startsWith('Unknown chart type')) return legacy;
     let obj;
-    try { obj=LIB.looseJson(text,true); } catch (_) { return V.parseChartSpec(text); }
-    if (!obj || typeof obj.type!=='string' || !TYPES.includes(obj.type.toLowerCase())) return V.parseChartSpec(text);
+    try { obj=LIB.looseJson(text,true); } catch (_) { return legacy; }
+    if (!obj || typeof obj.type!=='string' || !TYPES.includes(obj.type.toLowerCase())) return legacy;
     const type=obj.type.toLowerCase();
     const fail=error=>({ok:false,error:'Invalid '+type+' chart: '+error});
     const extra={heatmap:['cells'],histogram:['values','bins'],boxplot:['groups'],regression:['points'],band:['points']}[type];
@@ -101,13 +102,14 @@
       const x=cat('group',xTitle,sort);
       const y=field=>q(field,yTitle);
       const layer=(mark,encoding,data)=>({...(data?{data:{values:data}}:{}),mark,encoding:{x,...encoding,description:desc}});
+      const outliers=rows.flatMap(r=>r.outliers.map(v=>({group:r.group,outlier:v,tip:r.group+'\nOutlier: '+V.fullNum(v,s.unit)})));
       return {...base,data:{values:rows},layer:[
         layer({type:'rule',color:muted},{y:y('low'),y2:{field:'high'}}),
         layer({type:'bar',size:32,color:accent,opacity:.65},{y:y('q1'),y2:{field:'q3'}}),
         layer({type:'tick',color:fg,size:32,thickness:2},{y:y('median')}),
         layer({type:'tick',color:muted,size:18},{y:y('low')}),
         layer({type:'tick',color:muted,size:18},{y:y('high')}),
-        layer({type:'point',filled:true,color:accent,size:45},{y:y('outlier')},rows.flatMap(r=>r.outliers.map(v=>({group:r.group,outlier:v,tip:r.group+'\nOutlier: '+V.fullNum(v,s.unit)}))))
+        ...(outliers.length?[layer({type:'point',filled:true,color:accent,size:45},{y:y('outlier')},outliers)]:[])
       ]};
     }
     if(s.type==='regression'){
