@@ -30,7 +30,26 @@ const fixtures=require('./fixtures/chart-qa.json');
     if(c.resolveTip) assert.equal(copy.svg.querySelectorAll('.dck-vega-hit').length,1);
     c.el.remove();
   }
-  assert.equal(nativeCalls,0,'successful candidate never calls native renderer');
+  const A=require('../chart-advanced.js');
+  for(const [id,fixture] of Object.entries(require('./fixtures/chart-advanced.json'))){
+    const r=A.parse(JSON.stringify(fixture));assert.ok(r.ok,id);
+    const chart=L.buildChart(doc,r.spec);doc.body.append(chart.el);
+    assert.ok(await chart.ready,id+' compiles');
+    assert.equal(chart.el.dataset.chartEngine,'vega-lite',id);
+    assert.ok(chart.svg.querySelector('[data-tip]'),id+' has hover');
+    assert.ok(!/NaN|Infinity/.test(chart.svg.outerHTML),id);
+    const copy=L.cloneChart(doc,r.spec,chart);
+    assert.ok(copy.svg.querySelector('[data-tip]'),id+' clone hover');
+    assert.ok(V.svgToString(chart.svg,chart.el).includes('<svg'));
+    chart.el.remove();
+    const failed=L.buildChart(doc,r.spec,{render:async()=>{throw Error('test');}});
+    doc.body.append(failed.el);assert.equal(await failed.ready,false);
+    assert.equal(failed.el.dataset.chartEngine,'advanced-unavailable');
+    assert.ok(failed.error&&!failed.svg);failed.el.remove();
+    const absent=L.buildChart(doc,r.spec,null);
+    assert.ok(absent.error&&!absent.svg);
+  }
+  assert.equal(nativeCalls,0,'successful candidate and failed advanced charts never call native renderer');
   const s=V.parseChartSpec(JSON.stringify(fixtures['01-bar'])).spec;
   const f=L.buildChart(doc,s,{render:async()=>{throw Error('test');}});doc.body.append(f.el);assert.equal(await f.ready,false);assert.equal(f.el.dataset.chartEngine,'svg-fallback');
   const absent=L.buildChart(doc,s,null);assert.equal(absent.el.dataset.chartEngine,'svg-fallback');assert.equal(nativeCalls,2);
