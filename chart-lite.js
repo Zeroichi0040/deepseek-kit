@@ -2,8 +2,10 @@
 (function () {
   'use strict';
   const VIS = typeof module !== 'undefined' && module.exports ? require('./visuals.js') : globalThis.DCK_VIS;
+  const ADV = typeof module !== 'undefined' && module.exports ? require('./chart-advanced.js') : globalThis.DCK_CHART_ADVANCED;
   const palette = ['#4d6bfe','#f59e0b','#22b07d','#e5589a','#9b6bff','#2bb5c8'];
   function toLite(spec, theme = {}) {
+    if (spec.advanced) return ADV.toLite(spec,theme);
     const rows = [];
     const scatter = spec.type === 'scatter';
     const arc = spec.type === 'pie' || spec.type === 'donut';
@@ -99,7 +101,7 @@
   // presents every series and the untruncated category, including nulls.
   function attachTips(shell, spec, result) {
     const svg = shell.svg;
-    if (spec.type === 'scatter' || spec.type === 'pie' || spec.type === 'donut') {
+    if (spec.advanced || spec.type === 'scatter' || spec.type === 'pie' || spec.type === 'donut') {
       for (const mark of svg.querySelectorAll('[aria-label]')) {
         if (/^(path|rect|circle|ellipse|line|polygon)$/.test(mark.localName) && mark.getAttribute('aria-label').includes('\n')) {
           mark.setAttribute('data-tip', mark.getAttribute('aria-label'));
@@ -126,8 +128,25 @@
     };
   }
 
+  function unavailable(shell) {
+    shell.resolveTip=null;
+    if (shell.svg) { shell.svg.remove(); shell.svg=null; }
+    const message = 'This advanced chart requires a working Vega-Lite runtime. Use Code to inspect the original data.';
+    const note=shell.el.ownerDocument.createElement('div');
+    note.className='dck-visph'; note.textContent=message;
+    shell.wrap.prepend(note);
+    shell.error=message;
+    shell.el.dataset.chartEngine='advanced-unavailable';
+    return shell;
+  }
+
   function buildChart(doc, spec, runtime = globalThis.DCK_VEGA_RUNTIME) {
     if (!runtime) {
+      if (spec.advanced) {
+        const shell=unavailable(VIS.buildChartShell(doc,spec));
+        shell.ready=Promise.resolve(false);
+        return shell;
+      }
       const native = VIS.buildChart(doc,spec);
       native.el.dataset.chartEngine = 'svg-fallback';
       native.ready = Promise.resolve(false);
@@ -155,6 +174,7 @@
       return true;
     }).catch(() => {
       if (!shell.el.isConnected) return false;
+      if (spec.advanced) { unavailable(shell); return false; }
       shell.resolveTip=null;
       VIS.buildChart(doc,spec,shell);
       shell.el.dataset.chartEngine='svg-fallback';
