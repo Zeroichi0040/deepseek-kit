@@ -34,7 +34,12 @@ assert.match(tiny.svg.querySelectorAll('.dck-slice')[2].getAttribute('data-tip')
 const long=chart(fixtures['11-crowded']).svg;
 const labels=[...long.querySelectorAll('text.dck-tick[aria-label]')].map(x=>x.firstChild.textContent);
 assert.equal(new Set(labels).size,labels.length);
-assert.ok(labels.length>1);
+assert.equal(labels.length,20,'F-05: all 20 crowded labels still visible');
+const crowdedTicks=[...long.querySelectorAll('text.dck-tick[transform]')];
+assert.equal(crowdedTicks.length,20);
+assert.ok(crowdedTicks.every(t=>t.getAttribute('transform').startsWith('rotate(-60 ') && t.getAttribute('text-anchor')==='end'),'F-05: no conflicting rotation directions');
+assert.deepEqual([...long.querySelectorAll('.dck-hit')].map(t=>t.getAttribute('data-tip').split('\n')[0]),fixtures['11-crowded'].labels,'full category names preserved in hover');
+
 assert.equal(new Set(V.uniqueNames(['Same','Same','Same (1)'])).size,3);
 const dup=chart(fixtures['15-duplicates']).svg;
 assert.equal(new Set([...dup.querySelectorAll('.dck-hit')].map(x=>x.getAttribute('data-tip').split('\n')[0])).size,4);

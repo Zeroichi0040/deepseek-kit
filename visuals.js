@@ -219,17 +219,29 @@
     let yLabels = yS.ticks.map((t) => formatNum(t, ''));
     if (new Set(yLabels).size !== yLabels.length) yLabels = yS.ticks.map(String);
     const maxY = yLabels.reduce((m, s) => Math.max(m, s.length), 1);
-    const left = Math.round(maxY * 6.6 + 14) + (spec.yTitle ? 16 : 0);
+    let left = Math.round(maxY * 6.6 + 14) + (spec.yTitle ? 16 : 0);
     const top = 10;
     const right = 14;
-    const pw = W - left - right;
-    // Category labels: all of them if they fit, else tilted (up to 24 of them), else every few
-    const maxLen = isScatter ? 0 : spec.labels.reduce((m, l) => Math.max(m, Math.min(l.length, 16)), 1);
-    const flat = Math.max(1, Math.floor(pw / (maxLen * 6.4 + 10)));
+    // Size the label budget after truncation AND disambiguation (suffixes can
+    // make a label longer). Use a conservative estimate for our 11px font;
+    // no DOM measurement is needed while the chart is detached.
+    const displayLabels = isScatter ? [] : uniqueNames(spec.labels.map(l => l.length > 16 ? l.slice(0, 16) + '…' : l));
+    const maxLabelWidth = displayLabels.reduce((m, l) => Math.max(m,
+      Array.from(l).reduce((w, c) => w + (/[MW@%]/.test(c) ? 11 : c.codePointAt(0) > 127 ? 12 : 8.5), 0)), 1);
+    const flat = Math.max(1, Math.floor((W - left - right) / (maxLabelWidth + 10)));
     const tilt = !isScatter && n > flat && n <= 24;
-    const every = isScatter || tilt ? 1 : Math.ceil(n / flat);
-    const bottom = 26 + (tilt ? Math.round((maxLen + 6) * 3.4) : 0) + (spec.xTitle ? 16 : 0);
-    const ph = H - top - bottom;
+    // Parallel -60° labels cannot cross each other. Reserve their leftward
+    // projection even at the first line/area point, rather than flipping
+    // the first few labels into the path of their neighbours (F-05).
+    if (tilt) left = Math.max(left, Math.ceil(maxLabelWidth * 0.5 + 14));
+    const pw = W - left - right;
+    const step = pw / Math.max(1, isBar ? n : n - 1);
+    const every = isScatter ? 1 : tilt ? Math.max(1, Math.ceil(22 / step)) : Math.ceil(n / flat);
+    const bottom = 26 + (tilt ? Math.ceil(maxLabelWidth * Math.sqrt(3) / 2 + 8) : 0) + (spec.xTitle ? 16 : 0);
+    // Never sacrifice the data area to fit a long label.
+    const height = Math.max(H, top + bottom + 160);
+    if (height !== H) svg.setAttribute('viewBox', '0 0 ' + W + ' ' + height);
+    const ph = height - top - bottom;
     const ratio = (v, scale) => { const span = scale.max - scale.min; return Number.isFinite(span) ? (v - scale.min) / span : (v / 2 - scale.min / 2) / (scale.max / 2 - scale.min / 2); };
     const yPos = v => top + ph - ratio(v, yS) * ph;
     const g = svgEl(doc, 'g');
@@ -244,7 +256,7 @@
     if (spec.yTitle) {
       g.appendChild(svgEl(doc, 'text', { x: 12, y: top + ph / 2, 'text-anchor': 'middle', transform: 'rotate(-90 12 ' + f1(top + ph / 2) + ')', class: 'dck-atitle' }, spec.yTitle));
     }
-    if (spec.xTitle) g.appendChild(svgEl(doc, 'text', { x: left + pw / 2, y: H - 4, 'text-anchor': 'middle', class: 'dck-atitle' }, spec.xTitle));
+    if (spec.xTitle) g.appendChild(svgEl(doc, 'text', { x: left + pw / 2, y: height - 4, 'text-anchor': 'middle', class: 'dck-atitle' }, spec.xTitle));
 
     const names = uniqueNames(spec.series.map(s => s.name));
     const categoryNames = uniqueNames(spec.labels);
@@ -272,14 +284,13 @@
     // x labels (skip some when crowded)
     const band = pw / Math.max(1, n);
     const xMid = (i) => (isBar ? left + band * (i + 0.5) : n === 1 ? left + pw / 2 : left + pw * (i / (n - 1)));
-    const displayLabels = uniqueNames(spec.labels.map(l => l.length > 16 ? l.slice(0, 16) + '…' : l));
     spec.labels.forEach((l, i) => {
       if (i % every) return;
       const txt = displayLabels[i];
       const lx = f1(xMid(i));
       const first = lx - left < 45, last = left + pw - lx < 45;
       const label = tilt
-        ? svgEl(doc, 'text', { x: lx, y: top + ph + 14, 'text-anchor': first ? 'start' : 'end', transform: 'rotate(' + (first ? 35 : -35) + ' ' + lx + ' ' + (top + ph + 14) + ')', class: 'dck-tick' }, txt)
+        ? svgEl(doc, 'text', { x: lx, y: top + ph + 14, 'text-anchor': 'end', transform: 'rotate(-60 ' + lx + ' ' + (top + ph + 14) + ')', class: 'dck-tick' }, txt)
         : svgEl(doc, 'text', { x: lx, y: top + ph + 17, 'text-anchor': first ? 'start' : last ? 'end' : 'middle', class: 'dck-tick' }, txt);
       if (txt !== l) { label.setAttribute('aria-label', l); label.appendChild(svgEl(doc, 'title', {}, l)); }
       g.appendChild(label);
