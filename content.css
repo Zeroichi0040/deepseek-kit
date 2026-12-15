@@ -391,7 +391,7 @@ th[aria-sort="descending"] > .dck-table-sort::before { content: '↓'; opacity: 
 .dck-ask.locked .dck-ask-opt { opacity: .65; cursor: default; }
 
 /* Live reasoning timer: a clock after the Thinking label, same size and colour as the label. */
-.dck-think-timer { margin: 0 8px; font-size: inherit; line-height: inherit; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dck-think-timer { margin: 0 0 0 4px; font-size: inherit; line-height: inherit; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* Shared organization and dedicated editors */
 .dck-category { border: 1px solid var(--k-line); border-radius: 10px; background: var(--k-card); flex: none; overflow: hidden; }
