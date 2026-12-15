@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - maintenance/svg-chart-correctness
   pull_request:
     branches:
       - main
