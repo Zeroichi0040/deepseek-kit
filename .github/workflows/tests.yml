@@ -26,3 +26,9 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm test
       - run: python3 scripts/package-extension.py
+      - name: Install Android build tools
+        run: sudo apt-get update && sudo apt-get install -y aapt apksigner zipalign dalvik-exchange android-sdk-platform-23
+      - name: Check the Android app builds (throwaway key)
+        run: ALLOW_NEW_KEY=1 android/build.sh
+      - name: Check the Kit in a phone-sized page
+        run: node android/test/phone.js

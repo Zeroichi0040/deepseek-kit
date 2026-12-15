@@ -38,6 +38,10 @@ To update an existing installation, pull or download the latest files, then clic
 
 The Kit tab can be dragged to either side of the page. It remembers its position; **Settings → Messages → Reset** restores the default position.
 
+## Android app
+
+`android/` wraps the same scripts in a small app for phones (Android 8+). Each tagged release attaches a signed APK next to the extension ZIP. See [android/README.md](android/README.md).
+
 ## Using the Kit
 
 Open the **Kit** tab to access four main areas:
